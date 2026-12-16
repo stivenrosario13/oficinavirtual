@@ -1,6 +1,6 @@
 (function () {
   "use strict";
-  var release = document.querySelector('meta[name="app-release"]')?.getAttribute("content") || "V543-WEB-20261119-1845";
+  var release = document.querySelector('meta[name="app-release"]')?.getAttribute("content") || "V581-GRUPOS-TODOS-USUARIOS-COMPILACION-LIMPIA-20261124";
   var storageKey = "real-agencias-active-release";
 
   function reloadWithRelease() {
@@ -16,20 +16,24 @@
   });
 
   try {
-    if (window.localStorage.getItem(storageKey) === release) return;
+    if (!navigator.onLine) return;
+    if (window.localStorage.getItem(storageKey) === release) {
+      reloadWithRelease();
+      return;
+    }
     window.localStorage.setItem(storageKey, release);
     var cleanup = [];
     if ("caches" in window) {
       cleanup.push(
         window.caches.keys().then(function (keys) {
-          return Promise.all(keys.map(function (key) { return window.caches.delete(key); }));
+          return Promise.all(keys.filter(function (key) { return !key.startsWith("oficina-field-audit-shell-"); }).map(function (key) { return window.caches.delete(key); }));
         }),
       );
     }
     if ("serviceWorker" in navigator) {
       cleanup.push(
         navigator.serviceWorker.getRegistrations().then(function (registrations) {
-          return Promise.all(registrations.map(function (registration) { return registration.unregister(); }));
+          return Promise.all(registrations.filter(function (registration) { return !(registration.active?.scriptURL || "").endsWith("/sw.js"); }).map(function (registration) { return registration.unregister(); }));
         }),
       );
     }

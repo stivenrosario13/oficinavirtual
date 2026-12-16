@@ -54,7 +54,7 @@ internal static class WarehouseRequesterProfile
 		{
 			return true;
 		}
-		if (method == "POST" && Enumerable.Contains(new string[3] { "/api/admin/logout", "/api/admin/session/restore", "/api/institutional-documents" }, path))
+		if (method == "POST" && Enumerable.Contains(new[] { "/api/admin/logout", "/api/admin/session/restore", "/api/admin/presence", "/api/operational-errors", "/api/institutional-documents" }, path))
 		{
 			return true;
 		}

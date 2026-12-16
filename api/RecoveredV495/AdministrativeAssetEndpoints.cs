@@ -72,7 +72,7 @@ internal static class AdministrativeAssetEndpoints
 			{
 				return Error("Escanea el QR del sello AUTORIZADO A RETIRAR de esta solicitud.");
 			}
-			string text = await db.DeliverAdministrativeRequest(id, Actor(context), input, ct);
+			string text = await db.DeliverAdministrativeRequest(id, InstitutionalDocumentEndpoints.Actor(context), input, ct);
 			if (text != null)
 			{
 				return Error(text, 409);

@@ -1,0 +1,533 @@
+{
+  "release": "V560-FLUJO-CHEQUES-DISENO-V558-20261121",
+  "files": [
+    {
+      "path": "assets/AdminHeaderVoiceAssistant-BJuJbceR.js",
+      "sha256": "1AFD7C0FAE1B1DECE7C357B0846A97BEB0A51545478459493416CF5FEBD57318"
+    },
+    {
+      "path": "assets/AdminHeaderVoiceAssistant-Dnhs17lL.css",
+      "sha256": "3B1D78452287C8B8992532EFE1DA7046F32E0C5CB6CB36DFD4A7F20DD2981CB2"
+    },
+    {
+      "path": "assets/administrative-form-data-274xajI3.js",
+      "sha256": "F23B162F9ADDFC5FE620A3018634128B364A15EAF183C9B1982078C2167EB774"
+    },
+    {
+      "path": "assets/administrative-form-data-V544FORMS.js",
+      "sha256": "1B8E9536C75754B7BAA9CBAF77416E550FCCF8A43ECD81EBEE94ADEC64202708"
+    },
+    {
+      "path": "assets/administrative-form-data-V545FORMS.js",
+      "sha256": "1B8E9536C75754B7BAA9CBAF77416E550FCCF8A43ECD81EBEE94ADEC64202708"
+    },
+    {
+      "path": "assets/administrative-form-save-BuiZr0TK.js",
+      "sha256": "5AE70727D5CA54306DE7ECCBCAF3F55332A9C30FB812A4EC5E682B4EAFEA28E9"
+    },
+    {
+      "path": "assets/administrative-form-save-V544FORMS.js",
+      "sha256": "EAC7F4E1A2219A5972CD43CBE64130D1832E7F48D3FE2FFC99306AA5C3DB9AB2"
+    },
+    {
+      "path": "assets/administrative-form-save-V545FORMS.js",
+      "sha256": "76F45FC0355CDEDA53A8EE192D6CA8782ADC07272CCC518A95D1184707838210"
+    },
+    {
+      "path": "assets/administrative-requests-BOQTZZcu.js",
+      "sha256": "ACA0907725E483587ED98956EDD2295A0AD28644AFE8DD427B76E4AA372794DF"
+    },
+    {
+      "path": "assets/administrativeFormsPolish-C_MBM6IP.css",
+      "sha256": "EAF232519946FCCC81CC963909EAFEEC18356BD98EE95FF62BE38AFF3639440D"
+    },
+    {
+      "path": "assets/AdministrativePortal-DWXboFnH.js",
+      "sha256": "519F38A2861F04C9A1DB16F1DAD777F0F142DB045AE869F01507FB32A9B6E8E8"
+    },
+    {
+      "path": "assets/AdministrativePortal-V544FORMS.js",
+      "sha256": "F87E32737408BBAFAD1B646A4AE19D7563C49F1979496144F0AE08DDD96B0DFD"
+    },
+    {
+      "path": "assets/AdministrativePortal-V545FORMS.js",
+      "sha256": "9B0B23C5D5F1E02CF3701693538687089350D0FD42D00B73B52ABAF49AD9DD9B"
+    },
+    {
+      "path": "assets/AdministrativeRequestComposer-oSTKN1GV.css",
+      "sha256": "36D64FE4B6C696CB8367BE4DF6578987ED8F79C259EADE656A3F9D2FE877D632"
+    },
+    {
+      "path": "assets/AdministrativeRequestComposer-V544FORMS.js",
+      "sha256": "A10549D9955F47173FCB314F868B4AA5BEF9D1E42B6A580FA45554FE3679E44E"
+    },
+    {
+      "path": "assets/AdministrativeRequestComposer-V545FORMS.js",
+      "sha256": "E37E80FC36516F9979A5DE790263A92CE79686314C18B3611DF34C3A0FD56F9F"
+    },
+    {
+      "path": "assets/AdministrativeRequestComposer-WdPy9HZt.js",
+      "sha256": "A10549D9955F47173FCB314F868B4AA5BEF9D1E42B6A580FA45554FE3679E44E"
+    },
+    {
+      "path": "assets/AdministrativeRequests-BeZ-8w6U.js",
+      "sha256": "050439C77498EAFB33F81FC1FAE6E4ADA6763013DDFF706867B86CC653A5E01E"
+    },
+    {
+      "path": "assets/AdministrativeRequests-V544FORMS.js",
+      "sha256": "3A567849E993D85B7BD7ED1DB441921161B61E6130FAFD6AF3BBC3E98D133DF3"
+    },
+    {
+      "path": "assets/AdministrativeRequests-V545FORMS.js",
+      "sha256": "E8C45170686A738973BE84083198C2D12862241FDD075F19493A39798DC08BE0"
+    },
+    {
+      "path": "assets/administrativeWorkspace-iTixyw-g.css",
+      "sha256": "21F4E8C4E4C2934DE669F84E82E4D0F6663ECD8186A6B1311574229BE7CB26B2"
+    },
+    {
+      "path": "assets/AdministrativeWorkspace-QOh89lpL.js",
+      "sha256": "18C2C471F0769584E5F12F2C6F5172C33899C8A561EE0883D70ED7CC6092CCB0"
+    },
+    {
+      "path": "assets/AdminPanel-CE7_n3j7.js",
+      "sha256": "576C922B73B6BDC27797CCF0F04BB29513B6FA47B998E3430D998E2C4B377B6A"
+    },
+    {
+      "path": "assets/AdminPanel-X5yDXOz6.css",
+      "sha256": "3D632FF3FCCEF474502D76EBE33FC2F58795869385B0E36414E464E73DFAAAC2"
+    },
+    {
+      "path": "assets/AgencyLocations-BekbJvQS.css",
+      "sha256": "CD760B618689F4ECF6C435720C2697A8632A1C5847459606B2E9B5F1F05E0B11"
+    },
+    {
+      "path": "assets/AgencyLocations-DdnIdPfB.js",
+      "sha256": "32DE0BAFE08ADA3E02C47784DBE5AFA778D7376E6F07AE890A303E6E9192AA26"
+    },
+    {
+      "path": "assets/automatic-findings-BJhmyLHS.js",
+      "sha256": "B902BE33844768AD6CB147E658982D3299B1ACC00C9AC8DACABFD1385449B26B"
+    },
+    {
+      "path": "assets/browser-C10ZknA6.js",
+      "sha256": "6D0446C2BDFCBA71319E388E94E1A74F19EFC9C51CC398AE1288ACEA6FFBCF4E"
+    },
+    {
+      "path": "assets/DepartmentOperationalAudit-Bbmnudbh.js",
+      "sha256": "56A1CF440EC9D7B8B38536C12A261C022E752DBF3B9C56DB07496974839D3D94"
+    },
+    {
+      "path": "assets/departmentOperationalAudit-CJbb4Bf6.css",
+      "sha256": "E334BCFE81A1AAC5C68050CD67DC2B99DDF78F3C23BD6A1A666EBAFADAA062C0"
+    },
+    {
+      "path": "assets/departmentTicketCreate-eYOIyQ83.css",
+      "sha256": "170840E56CB23EB400B02F666D6EC7BBDCC9EE511075BEB44B8A043FCA49A50E"
+    },
+    {
+      "path": "assets/departmentWorkspacePolish-B2ftHpRU.css",
+      "sha256": "8773CB1873203A55C80D2E6D44E4C328E7AD1B767B37E7071E17749915094A1A"
+    },
+    {
+      "path": "assets/EmployeeAuditForm-DffdyiiN.js",
+      "sha256": "CCCF5B9BD4E23345704C4A11459D4E5A08CCB9177CA1D41486D7044BDB48AD7D"
+    },
+    {
+      "path": "assets/exceljs.min-D2rlNpBt.js",
+      "sha256": "CD35D7A2A66DEFBB5B4A2E81194B6B134ABACE4F409E0B10499BFCEE46651BC2"
+    },
+    {
+      "path": "assets/ExecutiveReports-CPbZmzJ_.css",
+      "sha256": "E6936F46D5F3E721F7CA3B897CBFCE08235AA1FD8149DE9092409639D330B6DB"
+    },
+    {
+      "path": "assets/ExecutiveReports-DdrLwxJL.js",
+      "sha256": "2C2AE560D1D9F66C3A15D40AEC46EA92EFD5EE913887FD000E89D30C80853CDD"
+    },
+    {
+      "path": "assets/html2canvas.esm-QH1iLAAe.js",
+      "sha256": "061C08E50C0DC57B8D5E6531F0B8237A52A68B233260D49AB2F2C2906AD112C4"
+    },
+    {
+      "path": "assets/icons-BP13l6N_.js",
+      "sha256": "AA9A0F2CF877456E94D5B1CCEDFB647036FBD412899F15386545509311850819"
+    },
+    {
+      "path": "assets/icons-V544FORMS.js",
+      "sha256": "B84865EB990591897ABBC581F572613320E966B05BE3997EAA3F5602E303F648"
+    },
+    {
+      "path": "assets/incident-ticket-report-DYuYqW8Q.js",
+      "sha256": "539CFB0A1925DBFB9B53B69B607EC35F87B769BF307366F4C02110458EAE068C"
+    },
+    {
+      "path": "assets/index-Bdb8z7xx.js",
+      "sha256": "D116FD992A46598300919B9A4EC27E8BEC21D0448B29561FEB5E18DAF98F9230"
+    },
+    {
+      "path": "assets/index-CGv45QiW.js",
+      "sha256": "C89DE09E9CAA238CEB39335910BB4D6813A9824FC6F7535D1C54424B9E5DED2F"
+    },
+    {
+      "path": "assets/index-Cn5qmVkF.js",
+      "sha256": "0D056AF466467086C9E0684E66FE37CC6CC6F60E309111BCB3FB2AEC35F5307E"
+    },
+    {
+      "path": "assets/index-ORIGINAL-V558.js",
+      "sha256": "188FB029D147073F6355A12F0C27EE91BC6C4EC63E24BA8E51F296C7EE575C00"
+    },
+    {
+      "path": "assets/index-Quqp-uX8.css",
+      "sha256": "1AEBA03247B325823FDDDC038109A3FF40AAD1620CF9CFEFE7A6A729262715F2"
+    },
+    {
+      "path": "assets/index-V544FORMS.js",
+      "sha256": "0B5144AB9D2D05CFA70D7949786091B926083242D48EA700910DF831CDA2BC35"
+    },
+    {
+      "path": "assets/index-V545FORMS.js",
+      "sha256": "188FB029D147073F6355A12F0C27EE91BC6C4EC63E24BA8E51F296C7EE575C00"
+    },
+    {
+      "path": "assets/index.es-ND2eriK1.js",
+      "sha256": "B51CBFEB275764A8887330C349B14C786312B5F4AFE48A370A8747E63C4B8A4D"
+    },
+    {
+      "path": "assets/InstitutionalBrand-B5cX1HJ_.js",
+      "sha256": "3F2260F0B9C7C34F558DAED12A013E438DF3A1C0D4C87D51FB88B9D586202773"
+    },
+    {
+      "path": "assets/institutionalDocumentAssets-BiJ1X30V.js",
+      "sha256": "A0870FF613A30B34874A774721B4BD5C505261D8028C598D0D0FF176B2F2550C"
+    },
+    {
+      "path": "assets/InstitutionalDocumentDetail-BIWk7sKO.css",
+      "sha256": "5DB04ED83EA11ACAF5217B2DEF473A0BB377FFD1BDAB9683641A8F9D6D6D1D42"
+    },
+    {
+      "path": "assets/InstitutionalDocumentDetail-CJ2_ocuw.js",
+      "sha256": "8BC5A66D18F4F62DAD0834DE7A86BECDB428B5D54F9C8F3F7ADBCBA2B609C62B"
+    },
+    {
+      "path": "assets/institutionalLetterPdf-CeqUZN90.js",
+      "sha256": "1F97F9F6E4D0F6B2D7665602A26E789919927EE25D567B7E8A486DB85EF1DD0E"
+    },
+    {
+      "path": "assets/InstitutionalTemplateWorkspace-Do0ZE-P6.js",
+      "sha256": "FCC2E1758DF41A490B802D01D528EFA13EF3F37D6D322079C9A5A4EF369739C7"
+    },
+    {
+      "path": "assets/InternalTicketRequest-BQB-RE-c.js",
+      "sha256": "10DC3B233A7047093CC061537552808E10BC5C227E80A8089FD58A9A9DF5A4B9"
+    },
+    {
+      "path": "assets/InventoryEntryPicker-2QdBfg65.js",
+      "sha256": "8BC9B5A67F615F13EBECFCE91BA98DD6C95E3B9D41B0C789C554476995E652BC"
+    },
+    {
+      "path": "assets/jspdf.es.min-Bg-qHH2J.js",
+      "sha256": "7DC5761586BC67B9AD810EF2315D2A6C413FBE2F9117269BDEB79EF53A6E1783"
+    },
+    {
+      "path": "assets/jsQR-BRuiD_ME.js",
+      "sha256": "0499B038011D7E8E02E0E9A93348DBF469EFD8BF6AE8E5F0071065FF3912D911"
+    },
+    {
+      "path": "assets/labor-benefits-workflow-V560.js",
+      "sha256": "ED88A0D6DAB08FA6303BC616DC8F141D5124C4F0E6384B9D9B48B76368BE55AE"
+    },
+    {
+      "path": "assets/maintenanceApi-CH_wfA5X.js",
+      "sha256": "27DEC212B6884F219693285F380E072DDCCE9CD5EEC0DAB14C88297488734E9F"
+    },
+    {
+      "path": "assets/maintenanceCommunications-BIZCQTr4.css",
+      "sha256": "4394ACE61B70B079B1051F874743305807FFB32E2EB6FEEFAF58E5E84A84810C"
+    },
+    {
+      "path": "assets/MaintenanceCommunications-HRnyBceB.js",
+      "sha256": "03CD1364945385AE064E1E47AFEAE4234A82F356387516991F0A4B8D5E3B2928"
+    },
+    {
+      "path": "assets/MaintenanceDocumentEditor-DC1MP8gs.js",
+      "sha256": "3EB7422B841BDCDD5CDD35F1469CB4E1BF6990363A290AC162E6869F05150C3C"
+    },
+    {
+      "path": "assets/maintenanceDocumentPdf-CvgcaKHM.js",
+      "sha256": "7203E1F0D587DE82D2AF113109C4F0B140F73930E1167186556FF55106F9C17D"
+    },
+    {
+      "path": "assets/MaintenanceOverview-C7IKY9ak.js",
+      "sha256": "2908B55C7E211280340E4CEF26D3C62528DC247BE57C9D9BB48278E75C40AE11"
+    },
+    {
+      "path": "assets/maintenanceWorkflow-B1inp_Z2.css",
+      "sha256": "3012447DB04323D39F7AF99D47D5D98784C09AE6A48BBE0AE1D5029305C10AD9"
+    },
+    {
+      "path": "assets/ManagerDepartmentSupport-CqY5DHxI.js",
+      "sha256": "84905F9AC4FB55ED3FB9ED087DA06196D53D1997EF71AB6DB77ADA113B2C8570"
+    },
+    {
+      "path": "assets/operations-center-DlDV52lD.js",
+      "sha256": "919313E4D9490D486BA19E9619DE5FDEC610B1BFE37EC1DF234BB9044E538F74"
+    },
+    {
+      "path": "assets/OperationsCenter-XrYdGsZj.js",
+      "sha256": "889469DDD51CAAABD87928E2E9C33F60F134EF52F83034341BC503B73D708944"
+    },
+    {
+      "path": "assets/ProfileSettings-BtKRlQ3a.js",
+      "sha256": "F91F24F48A8D88731FEB8E911C8114BA43EDE17B1887641E3AF36CF363FDA528"
+    },
+    {
+      "path": "assets/purify.es-BhqXAQOW.js",
+      "sha256": "BE12E68FEF1D969A33240FBA1E96CC51243EBF3FCB5805E05FB6ACE4CA378834"
+    },
+    {
+      "path": "assets/react-Bt2JFbsy.js",
+      "sha256": "0C31ED3B650B294A1C5C82B6561728B65C70FB370994F06CEA5EDA06EFDBBFDE"
+    },
+    {
+      "path": "assets/SearchSelect-6Xu_t35g.js",
+      "sha256": "C77B2A91D66A8C9BDC63C737BA51D35C26F7423D4B2AEF0A58AB4537D8B4C810"
+    },
+    {
+      "path": "assets/SearchSelect-CGOyVRdD.css",
+      "sha256": "63A7FB47BAB86254695777751DA55B538A2D32BBDF2754402FF9FC79A9E61418"
+    },
+    {
+      "path": "assets/StorageMigrationPanel-B-YkjqDF.css",
+      "sha256": "5CB67331C7C2117103B2D03D3B7A74A66C679D44F5AFA603E17798889AD1F91D"
+    },
+    {
+      "path": "assets/StorageMigrationPanel-CjCf-7a8.js",
+      "sha256": "4B64F7BA1889661F2C57AE75580F73C4D6787F0ECC52A208458B57330D1E7D45"
+    },
+    {
+      "path": "assets/SupportChat-A39xU3ox.js",
+      "sha256": "5A21A7E9972EF93BD5BE2A4BD15E1BC15A0A4D1BB033BEEB70A7B0B52308288B"
+    },
+    {
+      "path": "assets/TicketCenter-C2pfZTaX.js",
+      "sha256": "7232A9EB3439CD72CCC7301A3A0DD1F9B5E7C2D536E7E6A8E257ED71230875BA"
+    },
+    {
+      "path": "assets/TicketCenter-LcXmJgQg.css",
+      "sha256": "6F91551657FB00EE8EE7ECDEA998A1C6CAB86EEAB243D7C5BD61F367C5929298"
+    },
+    {
+      "path": "assets/UsersPermissionsWorkspace-bTT4Ph0R.js",
+      "sha256": "CB009D19A0C71C5DC45008557FF2DF430673CEE8E7DBA384BFAEAE1ED60D4970"
+    },
+    {
+      "path": "assets/UsersPermissionsWorkspace-DCtn65-b.css",
+      "sha256": "F235094E3506458644958156CFFBADF67ED6891D4DBE3F464DC5AD2DBD5EDFCF"
+    },
+    {
+      "path": "assets/voice-operation-assistant-DmkzAcS5.js",
+      "sha256": "51CBC3B289B041357CB994CAAD0A0BAFF18A60831C6B5D031D959FE7D4378697"
+    },
+    {
+      "path": "assets/warehouse-live-queue-B02S5Cf3.js",
+      "sha256": "EE7604107EDAEB0D94E705DF90184DD92D08137EC148ADFA6690E1B7D4E00021"
+    },
+    {
+      "path": "assets/warehouseAssignedSerialPdf-DIb7NAUk.js",
+      "sha256": "F9AFA5F959183FFF5AB7808556FFE92A60A7E568750B4BCC7B4303301E41F1C8"
+    },
+    {
+      "path": "assets/warehouseCustodySealPdf-fuPl4ysw.js",
+      "sha256": "90C96EADB6DF5A9225C0AAFE8D7C04D46088A362752A69ABD26A83424D331083"
+    },
+    {
+      "path": "assets/WarehouseListPager-ChyhqOdz.js",
+      "sha256": "16F111C51F95346D322799EAF68E62814E9418114DA892AAEC95AC8832C72E83"
+    },
+    {
+      "path": "assets/WarehouseListPager-D42Lpjxk.css",
+      "sha256": "07A40651DA4A69691B90D68569D117FCDB33824E8DB6BFEA7BE238FAB52E172B"
+    },
+    {
+      "path": "assets/WarehouseLiveQueuePage-CgrvRT1J.css",
+      "sha256": "7B904D0F39733B19B4E4BB4E8F3324324261E8950060671428F7CD250EEB0EE1"
+    },
+    {
+      "path": "assets/WarehouseLiveQueuePage-x1fcvIZt.js",
+      "sha256": "B89D0854E26B16EBD36E46CF7E0581BFE743B9D78E06FB91EA4C7D0ADDDAD812"
+    },
+    {
+      "path": "assets/WarehouseNotificationDocument-rmaiadNP.js",
+      "sha256": "C3C28126CB6F0FD2B449070CECB8D96834FF18C05569ED01771E8564EA9C39D2"
+    },
+    {
+      "path": "assets/WarehousePdfRequests-DQ8BmChM.css",
+      "sha256": "35D298956AB4913EE33F6DDE70214763B1EC73FABB6CF5F7007CF8BE431E50BB"
+    },
+    {
+      "path": "assets/WarehousePdfRequests-o1iJD8V1.js",
+      "sha256": "DF45656E80682EF79D4D0BF9ECB2C7774B303F34E7EF2950B0814E78EED04A79"
+    },
+    {
+      "path": "assets/WarehouseRepairedInventory-Bapo7Rfq.js",
+      "sha256": "EC242FEF07B72AF3EFE0BD5C740730982357E3FCA2AF4A8B81EC589637A0114B"
+    },
+    {
+      "path": "assets/WarehouseRequestComposer-C-WmWEHg.css",
+      "sha256": "0F86B3AA508CCF4FEDFA30551C80865C97DCCD41397ADC87E80742485E8B4843"
+    },
+    {
+      "path": "assets/WarehouseRequestComposer-DjKr8DjI.js",
+      "sha256": "38B1977A11314D983C37DDA02D2557EA5AB02CFD3C90E7533F3873C9E7743ACD"
+    },
+    {
+      "path": "assets/WarehouseRequesterWorkspace-BIJbTy_R.css",
+      "sha256": "64B5640E62DD78F6ABCBBA325A9CB3F6CBB2361A5E6FA3381C3010E7E67A8863"
+    },
+    {
+      "path": "assets/WarehouseRequesterWorkspace-rH9mxute.js",
+      "sha256": "0EB531CDC48ED3EF9C5A035A4111D685A74AF5060EC2536A3670BE6B7E9AF047"
+    },
+    {
+      "path": "assets/warehouseRequestPdf-BZxRTl2W.js",
+      "sha256": "CD709D6BE973467AEDBC2F478168274F90EE812FD87DAFCE41D66998DF195D21"
+    },
+    {
+      "path": "assets/WarehouseSupport-0qMOtTZv.css",
+      "sha256": "ED7F8BFE2683C666A100942F1D4ACC1337776FFA6926E6EED2C1C35A4F81F584"
+    },
+    {
+      "path": "assets/WarehouseSupport-D0qGmVTe.js",
+      "sha256": "40B5E842553770E9A229171E7B645DBD7B17930919AA1D0F2AFCFFDC670D3D4C"
+    },
+    {
+      "path": "assets/WarehouseWithdrawalBoard-pso8znv2.js",
+      "sha256": "856A20546A7E8695C942404DAEC754ABBDF7641F43D75E0D1F3C367A6DD0DF17"
+    },
+    {
+      "path": "assets/WorkshopBoard-DOAxCORS.css",
+      "sha256": "850C92928F553538B9088E0C5710B358B704CFF6D6A7D5DD5707C02A6BB9098E"
+    },
+    {
+      "path": "assets/WorkshopBoard-DZeP_IuF.js",
+      "sha256": "523BE4F7F69F14640CCA8F8FE83BBC6AEB7EFA703D7CFB44335AC27F7FE3FE9D"
+    },
+    {
+      "path": "assets/workshopFormPdf-DZ2PgCN8.js",
+      "sha256": "ED542DE7EA0B0A9658886522302AB3E818D107173B5F495DB2AF1F8CE32DB3E2"
+    },
+    {
+      "path": "assets/WorkshopRequests-6dtYyTV2.js",
+      "sha256": "BA916D6A3ABCCCD4F509274FF0ADC0AB4EF1BC71629DDA43E719EA06363466F5"
+    },
+    {
+      "path": "assets/WorkshopRequests-D6H4u9Qw.css",
+      "sha256": "443DFC7985683B1222407C1AE8B5967AD4562AEA34950602641A62DFA5638672"
+    },
+    {
+      "path": "assets/WorkshopWarehouseRequests-BgpT1HE_.js",
+      "sha256": "78F75877899D13F7B8E41929918A6A1D173809DF0A21C5D1982D2B9D7229E244"
+    },
+    {
+      "path": "assets/workshopWarehouseRequests-Dqx7Q3qv.css",
+      "sha256": "004A443AA10CAF720D17CE3154AFBB1E5F834DCC49C8E28EA6B441D6B1DDF43E"
+    },
+    {
+      "path": "assets/workshopWorkflow-yRfrzSdA.js",
+      "sha256": "D869A849360343EE2EABA21ED326C96C4295C7F116515865B83CE42F207B401D"
+    },
+    {
+      "path": "assets/WorkshopWorkspace-Baz2pW0P.css",
+      "sha256": "94208AEC8AD51AD090FBC42BB75B6E3B7BE8590634C79C4ADACF1E5B2D8B08D8"
+    },
+    {
+      "path": "assets/WorkshopWorkspace-DEXWKlB6.js",
+      "sha256": "247F282D398C63E64F5EDC4A6BD24E1581704DE9B4E8ABE55B53338A5632D405"
+    },
+    {
+      "path": "documents/comunicado-averias.pdf",
+      "sha256": "D7EC9202EC280DA66C7FE2E2478D7BE3CF9279FE5DF547CA97270B5B4F3C27D8"
+    },
+    {
+      "path": "documents/conduce-taller-grupo-samana.pdf",
+      "sha256": "DE42610F63DC7B1DF5D307B9A0780E321F27A06B0626610085FCD2A1CE7CBCA2"
+    },
+    {
+      "path": "documents/manual-normas-politicas-procedimientos-almacen.pdf",
+      "sha256": "D8598386EAC4555243FC2A86DB9DA65684588C83F1A318C6BAA638F10E340975"
+    },
+    {
+      "path": "documents/plantilla-conduce-institucional.pdf",
+      "sha256": "9E2ADE1D8B9AA3DE9A4AE96AEAB5D5A2C6E9177E8C1D1B94F4CD209A186B72BF"
+    },
+    {
+      "path": "favicon.svg",
+      "sha256": "3F44DDF0B2A418B905166CDBC56D84B62FC9F11276B4A13042F882E48741EFA8"
+    },
+    {
+      "path": "index.html",
+      "sha256": "574F4444B2DFDF7B035749162A7058D1154B638C43C4BA4B4925FF662F78BBBF"
+    },
+    {
+      "path": "loto-real-logo-transparent.png",
+      "sha256": "9318D9934DAFABBA23D81822218B81913A7A35F4D7161E3D1813153025D9BC78"
+    },
+    {
+      "path": "loto-real-logo.svg",
+      "sha256": "62FBDD38469DE11769965105221D966BB94BCEA738CE4CBF1AAA159C4C7B9C7A"
+    },
+    {
+      "path": "manifest.webmanifest",
+      "sha256": "B793E34B47D8CDE37DCF102B59EDCE46C787D24A74200386B56D4AF28CE6B382"
+    },
+    {
+      "path": "release-guard.js",
+      "sha256": "207CAB21EB172C5E35F61427C7423184F5B369868DD5A042C73EDFC2B2F6F889"
+    },
+    {
+      "path": "sw.js",
+      "sha256": "0AC967D67A74B5A41BD0F0D1F4E18A9C92435E369BEB0446130E180B322BC75B"
+    },
+    {
+      "path": "templates/plantilla-inventario-almacen.xlsx",
+      "sha256": "677D14C8FC63134BC01DCF420B254E3209F2C7A134D177DF3D96E2A74B102C6C"
+    },
+    {
+      "path": "v520-findings-pdf.js",
+      "sha256": "5E224A04603025ADE3DE74E3A73AAB36E14F04ED6E2B2FA9D31B8773CEEEF84B"
+    },
+    {
+      "path": "v520-jspdf.umd.min.js",
+      "sha256": "E6551FCDC32F09D6853B2C5126D18D01D9447E0DA618A41A11EBEEE0F6C20D54"
+    },
+    {
+      "path": "v520-targeted-enhancements.css",
+      "sha256": "31CE6C092659937D042E43AA2C83F80B2DC264B7B3671A0C9E0C6C3688A7A7F4"
+    },
+    {
+      "path": "v520-targeted-enhancements.js",
+      "sha256": "218728B5D096A3CAC8DAF569DB53C6B4A1BCA6F9D901412594489172232D73EB"
+    },
+    {
+      "path": "v539-button-polish.css",
+      "sha256": "5588EC964456964F79FEFFD63DCA2FDC14560095FB9B0257F5550F15DF19A6C7"
+    },
+    {
+      "path": "vendor/pdfjs/LICENSE",
+      "sha256": "0D542E0C8804E39AA7F37EB00DA5A762149DC682D7829451287E11B938E94594"
+    },
+    {
+      "path": "vendor/pdfjs/pdf.mjs",
+      "sha256": "2221020EA508479DCC1221F36F2731656339230097C69BA1F78802832C0AD685"
+    },
+    {
+      "path": "vendor/pdfjs/pdf.worker.mjs",
+      "sha256": "51A2FD1EA47F1A9B0814E65E0C336C739C54957795EE774E8F93CB81E8028DD1"
+    },
+    {
+      "path": "version-web.json",
+      "sha256": "3ED4684F34A10122A5425B15A567AE55B5345B1C0B9D44B444ABD65717410B3A"
+    }
+  ]
+}

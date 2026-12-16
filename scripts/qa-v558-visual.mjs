@@ -16,7 +16,7 @@ const web=path.join(result.stage,'wwwroot');
 const server=http.createServer((req,res)=>{
  const p=path.join(web,decodeURIComponent(new URL(req.url,'http://localhost').pathname));
  const file=fs.existsSync(p)&&fs.statSync(p).isFile()?p:path.join(web,'index.html');
- const mime={'.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.html':'text/html'};
+ const mime={'.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.html':'text/html'};
  res.setHeader('Content-Type',mime[path.extname(file)]||'application/octet-stream');res.end(fs.readFileSync(file));
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -28,8 +28,17 @@ try{
   page.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
   page.on('requestfailed',r=>{if(/\.(js|css)(?:\?|$)/.test(r.url()))errors.push('Asset failed: '+r.url()+' '+r.failure()?.errorText)});
   await page.addInitScript((release)=>{localStorage.setItem('real-agencias-active-release',release);localStorage.setItem('push-prompt-dismissed','1')},result.release);
+  const benefitsSteps=[['pending','Contabilidad','benefits-receive','Iniciar revisión contable',false],['accounting_review','Contabilidad','benefits-send-administration','Validar y enviar a Administrativo',false],['pending_administration','Administración','benefits-receive','Recibir e iniciar preparación',false],['preparing_checks','Administración','benefits-ready','Registrar cheques preparados',true],['checks_ready','Administración','benefits-send-cashier','Entregar cheques a Caja',true],['pending_cashier','Caja','benefits-receive','Confirmar recepción de cheques',false],['cashier_received','Caja','benefits-paid','Registrar pago completado',true],['paid','Caja']];
+  let benefitStep=0;
+  const benefitDocument=()=>({id:560,title:'Prestaciones QA',description:'Solicitud de prestaciones laborales',originalFileName:'rrhh.pdf',contentType:'application/pdf',size:30705,area:'communications',channel:'requirements',department:'Recursos Humanos',ownerUserName:'qa-rh',ownerLogin:'qa-rh@example.test',ownerDisplayName:'Solicitante QA',recipientDepartment:benefitsSteps[benefitStep][1],status:benefitsSteps[benefitStep][0],isOwner:false,isRecipient:true,canEdit:false,canMove:false,sharedWith:[],history:[],createdUtc:'2026-11-21T12:00:00Z',fileUrl:'/api/institutional-documents/560/preview',benefitsWorkflow:{statusLabel:benefitStep===7?'Pago completado':benefitsSteps[benefitStep][3],currentDepartment:benefitsSteps[benefitStep][1],actions:benefitStep===7?[]:[{action:benefitsSteps[benefitStep][2],label:benefitsSteps[benefitStep][3],requiresNote:benefitsSteps[benefitStep][4]}]},administrativeRequest:{number:'SOL-ADM-PRESTACIONES-QA',assetType:'OTRO',targetType:'AGENCIA',targetName:'Contabilidad',reason:'Prestaciones laborales QA',formType:'LABOR_BENEFITS_REQUEST',formData:{requestDate:'2026-11-21',reference:'QA',rows:[{agency:'605418 grupo mango',beneficiaryName:'Persona de prueba',exitDate:'2026-01-13',exitReason:'Desahucio',amount:'50000',contact:'8095550100',paymentMethod:'Cheque'}]}}});
   await page.route('**/api/**',route=>{
    const p=new URL(route.request().url()).pathname;
+   if(process.env.QA_BENEFITS==='1'){
+    if(p==='/api/institutional-documents')return route.fulfill({json:[benefitDocument()]});
+    if(p==='/api/institutional-documents/560')return route.fulfill({json:benefitDocument()});
+    if(p==='/api/institutional-documents/560/preview')return route.fulfill({contentType:'application/pdf',body:fs.readFileSync('outputs/benefits-pdf/rrhh.pdf')});
+    if(p.startsWith('/api/institutional-documents/560/actions/')){assert.equal(p.split('/').at(-1),benefitsSteps[benefitStep][2]);if(benefitsSteps[benefitStep][4])assert.ok(route.request().postDataJSON().note.length>=5);benefitStep++;return route.fulfill({json:{ok:true}});}
+   }
    if(p==='/api/admin/session')return route.fulfill({json:{authenticated:true,id:'qa',email:'admin.qa@grupotejeda.local',displayName:'Administrador principal',role:'Administrator',scope:'all',mustChangePassword:false,permissions:Object.fromEntries(['canViewTicketNotifications','canUseSupportChat','canView','canManage','canManageUsers','canManageAudits','canManageAgencies','canViewDashboard','canAudit','canCreateTickets','canAssignTickets','canResolveTickets','canConfigureProfile','canExportAudits','canViewSupportDashboard','canViewAllSupportDepartments','canConfigureSupport','canViewSupportFindings','canViewDocuments','canUploadDocuments','canRequestWarehouse','canViewWarehouseInventory','canManageMaintenance','canViewWorkshop','canCreateMaintenanceMovements'].map(k=>[k,true]))}});
    if(p==='/api/license/status')return route.fulfill({json:{enabled:false,allowed:true,status:'ACTIVE',code:'OK',message:'QA'}});
    if(p==='/api/version')return route.fulfill({json:{release:'V554-V542-DARWIN-20261120'}});
@@ -72,6 +81,27 @@ try{
    await page.getByRole('button',{name:/Volver/}).first().click();
   }
   if(original){
+   if(process.env.QA_BENEFITS==='1'){
+    await page.getByRole('dialog',{name:'Catálogo de solicitudes administrativas'}).getByRole('button',{name:'Cerrar',exact:true}).click();
+    await page.getByRole('button',{name:'Abrir y recibir',exact:true}).click();
+    const panel=page.getByRole('region',{name:'Flujo de prestaciones y cheques'});
+    for(const step of benefitsSteps.slice(0,-1)){
+     await panel.getByRole('button',{name:step[3],exact:true}).waitFor({timeout:10000}).catch(async reason=>{console.log('BENEFITS ERRORS',errors);console.log((await page.locator('body').innerText()).slice(-5000));await page.screenshot({path:'outputs/v560-benefits-error.png',fullPage:true});throw reason});
+     assert.equal(await page.getByRole('button',{name:'Recibir y sellar',exact:true}).count(),0);
+     assert.equal(await page.getByRole('button',{name:'Autorizar requerimiento',exact:true}).count(),0);
+     await panel.getByRole('button',{name:step[3],exact:true}).click();
+     if(step[4]){await panel.getByRole('textbox').fill('Cheques QA 123 y 124, referencia de control');await panel.getByRole('button',{name:'Confirmar',exact:true}).click();}
+    }
+    await panel.getByRole('heading',{name:'Pago completado',exact:true}).waitFor();
+    await page.screenshot({path:`outputs/${screenshotPrefix}-benefits-paid-${width}.png`,fullPage:true});
+    const bytes=await page.evaluate(async({release,logo})=>{
+     const module=await import('/assets/labor-benefits-workflow-V560.js?v='+release);
+     const item={id:560,status:'pending',department:'Administración',ownerDisplayName:'Solicitante QA',ownerUserName:'qa',createdUtc:'2026-11-21T12:00:00Z',administrativeRequest:{number:'SOL-ADM-PDF-BROWSER',formType:'LABOR_BENEFITS_REQUEST',formData:{requestDate:'2026-11-21',reference:'QA',rows:[{agency:'605418 grupo mango',beneficiaryName:'Persona de prueba',amount:'50000',exitDate:'2026-01-13',exitReason:'Desahucio'}]}}};
+     return Array.from(await module.regenerateLaborBenefitsPdf(new Uint8Array(),item,logo,location.origin));
+    },{release:result.release,logo:'data:image/png;base64,'+fs.readFileSync('public/loto-real-logo-transparent.png').toString('base64')});
+    fs.writeFileSync(`outputs/benefits-pdf/browser-${width}.pdf`,Buffer.from(bytes));
+    console.log('BENEFITS WORKFLOW',JSON.stringify({width,steps:benefitStep,finalState:'paid'}));
+   }
    assert.equal(await page.evaluate(async()=>typeof(await import('/assets/WarehouseRequestComposer-DjKr8DjI.js')).default),'function');
    if(result.preloadDependencies){
     const loaded=await page.evaluate(async({main,release,deps})=>{

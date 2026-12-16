@@ -19,10 +19,15 @@ internal static class StorageFiles
 
 	public static bool Enabled { get; private set; }
 
+	public static bool DatabaseFallbackEnabled { get; private set; }
+
+	public static event Action? DatabaseFallbackStored;
+
 	public static void Configure(IConfiguration config, StorageService? service = null)
 	{
 		Queue = null;
 		Enabled = !string.Equals(config["STORAGE_ENABLED"], "false", StringComparison.OrdinalIgnoreCase);
+		DatabaseFallbackEnabled = !string.Equals(config["STORAGE_DATABASE_FALLBACK"], "false", StringComparison.OrdinalIgnoreCase);
 		string text = config["STORAGE_KEY"];
 		Service = service ?? (string.IsNullOrWhiteSpace(text) ? null : new StorageService(text));
 	}
@@ -81,6 +86,12 @@ internal static class StorageFiles
 		return JsonSerializer.Deserialize<StorageReference>(Encoding.UTF8.GetString(bytes).Substring("REGISTRO-STORAGE-V1:".Length)) ?? throw new StorageServiceException("STORAGE_REFERENCE", "Referencia de archivo inválida.");
 	}
 
+	private static byte[] StoreInDatabase(byte[] bytes)
+	{
+		DatabaseFallbackStored?.Invoke();
+		return bytes;
+	}
+
 	public static async Task<byte[]> Store(byte[] bytes, string kind, CancellationToken ct)
 	{
 		if (IsReference(bytes))
@@ -90,7 +101,9 @@ internal static class StorageFiles
 		string text = DetectMime(bytes);
 		if (text == null)
 		{
-			if ((bytes.Length >= 12 && bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8) && Enumerable.Contains(new string[8] { "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1" }, Encoding.ASCII.GetString(bytes, 8, 4))) || bytes.AsSpan().StartsWith("BM"u8) || bytes.AsSpan().StartsWith("II*\0"u8) || bytes.AsSpan().StartsWith(new byte[4] { 77, 77, 0, 42 }))
+			bool isHeic = bytes.Length >= 12 && bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8) && Enumerable.Contains(new string[8] { "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1" }, Encoding.ASCII.GetString(bytes, 8, 4));
+			if (isHeic && kind == "field-audit-photo" && Enabled && DatabaseFallbackEnabled) return StoreInDatabase(bytes);
+			if (isHeic || bytes.AsSpan().StartsWith("BM"u8) || bytes.AsSpan().StartsWith("II*\0"u8) || bytes.AsSpan().StartsWith(new byte[4] { 77, 77, 0, 42 }))
 			{
 				throw new StorageServiceException("STORAGE_FORMAT", "Convierte esta imagen a JPG, PNG o WebP para guardarla en el almacenamiento.", 422);
 			}
@@ -100,13 +113,34 @@ internal static class StorageFiles
 		{
 			throw new StorageServiceException("STORAGE_DISABLED", "El almacenamiento está desactivado. Actívalo para guardar imágenes y PDF; no se guardaron sus bytes en SQL.");
 		}
-		StorageReference reference = ((Queue == null || !(kind != "integration-verification")) ? (await Required().Upload(bytes, text, kind, ct, null, null, kind == "integration-verification")) : (await Queue.Enqueue(bytes, text, kind, ct)));
-		return Encode(reference);
+		if (kind != "integration-verification" && DatabaseFallbackEnabled && (Service == null || (Queue?.ProviderBlocked ?? false)))
+		{
+			return StoreInDatabase(bytes);
+		}
+		try
+		{
+			StorageReference reference = ((Queue == null || !(kind != "integration-verification")) ? (await Required().Upload(bytes, text, kind, ct, null, null, kind == "integration-verification")) : (await Queue.Enqueue(bytes, text, kind, ct)));
+			return Encode(reference);
+		}
+		catch (StorageServiceException ex) when (kind != "integration-verification" && DatabaseFallbackEnabled && ex.Status == 503 && ex.Code != "STORAGE_QUEUE_FULL" && ex.Code != "STORAGE_QUEUE_BUSY")
+		{
+			return StoreInDatabase(bytes);
+		}
 	}
 
 	public static bool IsQueued(StorageReference reference)
 	{
 		return reference.Id.StartsWith("queue:", StringComparison.Ordinal);
+	}
+
+	public static bool CanReadWithoutUnavailableProvider(byte[] bytes)
+	{
+		if (!IsReference(bytes))
+		{
+			return true;
+		}
+		StorageReference reference = Decode(bytes);
+		return IsQueued(reference) || (Service != null && !(Queue?.ProviderBlocked ?? false));
 	}
 
 	public static async Task<byte[]> Read(byte[] bytes, CancellationToken ct)
@@ -151,8 +185,8 @@ internal static class StorageFiles
 			}
 			return value;
 		}
-		Encoding uTF = Encoding.UTF8;
-		return uTF.GetString(await Store(array, "embedded-image", ct));
+		byte[] stored = await Store(array, "embedded-image", ct);
+		return IsReference(stored) ? Encoding.UTF8.GetString(stored) : value;
 	}
 
 	public static async Task<string?> ReadDataUrl(string? value, CancellationToken ct)

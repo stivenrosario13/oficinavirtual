@@ -20,6 +20,12 @@ export function useWarehouseQueue(enabled=true) {
       if(pending.current===controller){pending.current=null;if(active.current)setLoading(false);}
     }
   },[enabled]);
+  const updateStatus=useCallback((record:Pick<WarehouseQueueItem,'id'|'status'|'decisionUtc'>)=>{
+    pending.current?.abort();
+    pending.current=null;
+    setItems(rows=>rows.map(row=>row.id===record.id?{...row,status:record.status,decisionUtc:record.decisionUtc}:row));
+    void load();
+  },[load]);
   useEffect(()=>{
     active.current=true;void load();
     const refresh=()=>{if(!document.hidden&&navigator.onLine)void load();};
@@ -27,5 +33,5 @@ export function useWarehouseQueue(enabled=true) {
     window.addEventListener('support-live-refresh',refresh);
     return()=>{active.current=false;pending.current?.abort();pending.current=null;if(timer!==null)window.clearInterval(timer);window.removeEventListener('support-live-refresh',refresh);};
   },[enabled,load]);
-  return {items,loading,error,refresh:load};
+  return {items,loading,error,refresh:load,updateStatus};
 }

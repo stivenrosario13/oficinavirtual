@@ -71,7 +71,7 @@ export function createApiFetch(nativeFetch: typeof fetch, options: ClientOptions
         try { response = await Promise.race([nativeFetch(input, { ...init, signal: controller.signal }), deadline]); }
         catch (error) {
           if (!read || attempt || controller.signal.aborted || !(error instanceof TypeError)) {
-            if (!controller.signal.aborted) reportOperationalError({action:"API_ERROR",reference:`${requestMethod} ${requestPath}`,detail:error instanceof Error?error.message:"No se pudo conectar con el servicio."});
+            if (!controller.signal.aborted) reportOperationalError({action:"API_ERROR",reference:`${requestMethod} ${requestPath}`,detail:"El navegador no pudo conectarse con el servicio."});
             throw error;
           }
           await pauseBeforeRetry(); continue;
@@ -82,7 +82,7 @@ export function createApiFetch(nativeFetch: typeof fetch, options: ClientOptions
           void response.body?.cancel().catch(() => {});
           await pauseBeforeRetry(); continue;
         }
-        if (response.status >= 400 && response.status !== 401) reportOperationalError({action:"API_ERROR",reference:`${requestMethod} ${requestPath}`,detail:`El servidor respondió HTTP ${response.status} al realizar la operación.`});
+        if (response.status >= 500 && !response.headers.has("X-Application-Release")) reportOperationalError({action:"API_ERROR",reference:`${requestMethod} ${requestPath}`,detail:`El servicio de alojamiento respondió HTTP ${response.status}.`});
         break;
       }
       if (response.headers?.get('content-type')?.includes('json')) {
@@ -108,6 +108,9 @@ export function createApiFetch(nativeFetch: typeof fetch, options: ClientOptions
         return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
       }
       return response;
+    } catch (error) {
+      if (controller.signal.reason instanceof ApiTimeoutError) reportOperationalError({action:"API_TIMEOUT",reference:`${requestMethod} ${requestPath}`,detail:"La operación agotó el tiempo de espera en el navegador."});
+      throw error;
     } finally {
       // JSON is complete here. Streaming bodies call cleanup from pull/cancel/deadline.
       if (!streaming) cleanup();

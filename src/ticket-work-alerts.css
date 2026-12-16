@@ -1,0 +1,87 @@
+.ticket-work-alert {
+  position: fixed;
+  inset: auto max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) auto;
+  z-index: 430;
+  width: min(340px, calc(100vw - 36px));
+  box-sizing: border-box;
+  padding: 12px 14px;
+  color: #eef8ff;
+  background: #0f2537;
+  border: 1px solid #37627a;
+  border-radius: 14px;
+  box-shadow: 0 12px 34px #020d18a6;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ticket-work-alert header,
+.ticket-work-alert header > div,
+.ticket-work-alert-actions,
+.ticket-work-alert button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ticket-work-alert header { justify-content: space-between; color: #a9e6f8; }
+.ticket-work-alert svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ticket-work-alert-copy { margin: 6px 0 10px; }
+.ticket-work-alert-copy p { margin: 3px 0 0; color: #c3dae8; }
+.ticket-work-alert-copy .ticket-work-alert-priority { color: #ffdb8f; }
+.ticket-work-alert-actions { flex-wrap: wrap; }
+.ticket-work-alert button {
+  min-height: 34px;
+  justify-content: center;
+  padding: 4px 8px;
+  color: #c5edf9;
+  background: #142f45;
+  border: 1px solid #3a6076;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+}
+.ticket-work-alert button:hover { background: #20475e; }
+.ticket-work-alert button:focus-visible { outline: 2px solid #75def9; outline-offset: 2px; }
+.ticket-work-alert .ticket-work-alert-open { color: #082435; background: #85dff2; border-color: #85dff2; }
+.ticket-work-alert .ticket-work-alert-open:hover { background: #b0edfa; }
+.ticket-work-alert .ticket-work-alert-close { background: transparent; border-color: transparent; }
+.ticket-work-alert--collapsed { width: auto; padding: 0; border: 0; }
+.ticket-work-alert--collapsed button { border-radius: 12px; padding-inline: 11px; }
+
+.support-case-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  grid-column: 1 / -1;
+  gap: 8px 14px;
+  order: 2;
+  margin: 0 0 8px;
+  padding: 11px 13px;
+  color: #eef8ff;
+  background: #0e2639;
+  border: 1px solid #37627a;
+  border-radius: 10px;
+}
+.support-case-facts > div { display: block; min-width: 0; }
+.support-case-facts dt { color: #a9cadd; font-size: 12px; font-weight: 650; }
+.support-case-facts dd { margin: 2px 0 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .ticket-work-alert {
+    right: max(10px, env(safe-area-inset-right));
+    bottom: calc(82px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 20px);
+  }
+  .ticket-work-alert button { min-height: 44px; }
+}

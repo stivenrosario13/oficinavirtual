@@ -31,6 +31,7 @@ export type PortalSession = {
     | null;
   permissions: Partial<Record<import('./operational-permissions').OperationalPermissionKey,boolean>> & {
     "profile:WAREHOUSE_REQUESTER"?: boolean;
+    "profile:TECHNICIAN"?: boolean;
     "profile:SUPPORT"?: boolean;
     "profile:ADMINISTRATIVE"?: boolean;
     "profile:DEPARTMENT_ADMINISTRATIVE"?: boolean;

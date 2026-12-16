@@ -36,3 +36,9 @@ describe('informe de incidentes de Juegos tradicionales',()=>{
   expect(endpoint).toContain('IsolationLevel.Serializable');
  });
 });
+it('reconoce las dos cuentas institucionales para incidentes',()=>{
+  expect(isIncidentOperatorAccount('eddi.bono@grupotejeda.local')).toBe(true);
+  expect(isIncidentOperatorAccount('Joel.Vizcaino@grupotejeda.local')).toBe(true);
+  expect(isIncidentOperatorAccount('joel.vizcaino')).toBe(false);
+  expect(isIncidentOperatorAccount('eddi.bono@example.test')).toBe(false);
+});

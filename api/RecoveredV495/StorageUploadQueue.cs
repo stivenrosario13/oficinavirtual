@@ -110,6 +110,8 @@ internal sealed class StorageUploadQueue : IStorageUploadQueue
 		return Directory.EnumerateFiles(jobs, "*.json").Select(Load<StorageQueueItem>);
 	}
 
+	public bool ProviderBlocked => Control().Blocked;
+
 	public async Task<StorageReference> Enqueue(byte[] bytes, string mime, string kind, CancellationToken ct)
 	{
 		int num = ((mime == "application/pdf") ? 52428800 : 26214400);
@@ -342,6 +344,10 @@ internal sealed class StorageUploadQueue : IStorageUploadQueue
 		}
 		StorageQueueControl storageQueueControl = Control();
 		storageQueueControl.Blocked = false;
+		if (storageQueueControl.ProviderRetryUntil <= now())
+		{
+			storageQueueControl.NextAttempt = default;
+		}
 		SaveControl(storageQueueControl);
 		return true;
 	}
@@ -403,7 +409,30 @@ internal sealed class StorageUploadQueue : IStorageUploadQueue
 		}
 		StorageQueueControl control = Control();
 		DateTime current = now();
-		if (control.Blocked || control.NextAttempt > current || control.NextUpload > current)
+		if (control.Blocked)
+		{
+			if (control.NextAttempt > current)
+			{
+				return false;
+			}
+			try
+			{
+				await StorageFiles.Required().WhoAmI(ct, deferRetries: true);
+				control.Blocked = false;
+				control.NextAttempt = default;
+				control.Message = null;
+				control.UsageCheckedAt = default;
+				SaveControl(control);
+			}
+			catch (StorageServiceException ex)
+			{
+				control.NextAttempt = current.AddMinutes(1.0);
+				control.Message = ex.Message + " Los archivos nuevos se guardan temporalmente en SQL; la conexión se comprobará de nuevo automáticamente.";
+				SaveControl(control);
+				return false;
+			}
+		}
+		if (control.NextAttempt > current || control.NextUpload > current)
 		{
 			return false;
 		}
@@ -525,7 +554,8 @@ internal sealed class StorageUploadQueue : IStorageUploadQueue
 			else if (ex3.Status == 503 && ex3.Code != "STORAGE_VERIFY")
 			{
 				control.Blocked = true;
-				control.Message = ex3.Message + " Corrige la configuración y pulsa Reanudar cola.";
+				control.NextAttempt = now().AddMinutes(1.0);
+				control.Message = ex3.Message + " Los archivos nuevos se guardarán temporalmente en SQL y la conexión se comprobará de nuevo automáticamente.";
 			}
 			else
 			{

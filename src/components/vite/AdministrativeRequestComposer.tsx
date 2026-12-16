@@ -6,13 +6,15 @@ import AdministrativeExcelImport from './AdministrativeExcelImport';
 import {prepareAdministrativeForm,validateAdministrativeForm} from '@/lib/administrative-form-data';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {BadgeDollarSign,CarFront,ChevronLeft,CreditCard,FileBadge,FileSignature,Fuel,House,Plus,ReceiptText,RefreshCw,Router,Send,ShieldCheck,Smartphone,Trash2,TrendingUp,X} from 'lucide-react';
-import {assignedAdministrativeForms} from '@/lib/administrative-profiles';
+import {administrativeChecksBlocked,assignedAdministrativeForms} from '@/lib/administrative-profiles';
 import type {PortalSession} from '@/lib/session';
 import AdministrativeInternetRequestComposer from './AdministrativeInternetRequestComposer';
 import SearchSelect from './SearchSelect';
 import './administrativeForms.css';
 import './administrativeFormFrame.css';
 import {apiFetch} from '@/lib/api-fetch';
+
+import {benefitsAccountDepartment,canSeeBenefitsInDepartment} from '@/lib/labor-benefits-workflow';
 
 type Kind='catalog'|'fleet'|'modem'|'general'|'sim'|'marbete'|'device'|'payment'|'internet'|'contract_request'|'contract_renewal'|'rental_contract'|'rent_receipt'|'increase_letter'|'fuel_log'|'gas_log'|'incident_report'|'labor_benefits_request'|'blank_checks_delivery'|'signed_benefits_checks_delivery';
 type Row=Record<string,string>;
@@ -24,7 +26,7 @@ const contacts=[
   ['Juegos tradicionales','YESICA MERCEDES'],['Juegos tradicionales','LUCIANNY GONZÁLEZ'],
 ] as const;
 const catalog:{kind:Exclude<Kind,'catalog'|'internet'>;title:string;text:string;icon:typeof Smartphone}[]=[
-  {kind:'labor_benefits_request' as const,title:'Solicitud de pago de prestaciones en cheque',text:'Recursos Humanos y Administración remiten a Contabilidad las prestaciones que deben pagarse mediante cheque.',icon:BadgeDollarSign},
+  {kind:'labor_benefits_request' as const,title:'Solicitud de pago de prestaciones en cheque',text:'Recursos Humanos solicita a Contabilidad la revisión de las prestaciones que deben pagarse mediante cheque.',icon:BadgeDollarSign},
   {kind:'blank_checks_delivery' as const,title:'Entrega de cheques en blanco a Contabilidad',text:'Administración entrega a Contabilidad los cheques en blanco para preparar los pagos solicitados.',icon:ReceiptText},
   {kind:'signed_benefits_checks_delivery' as const,title:'Entrega de cheques firmados de prestaciones a Caja',text:'Administración entrega al área de Caja los cheques firmados de prestaciones laborales.',icon:ShieldCheck},
   {kind:'sim' as const,title:'Reposición de SIM Claro / Altice',text:'Carta de autorización, titular, persona autorizada y líneas a reponer.',icon:CreditCard},
@@ -57,10 +59,9 @@ export default function AdministrativeRequestComposer({session,department,superv
   const inFlight=useRef(false);
   const internetAllowed=session.role==='Technology'&&session.supportTeam==='TECHNICAL_FAILURE'&&department==='Tecnología';
   const assigned=assignedAdministrativeForms(session.email);
-  const administrationContext=session.role==='Administrator'||session.role==='Administrative'||['Administración','ADMINISTRATIVE'].includes(department);
-  const humanResourcesContext=session.role==='HumanResources'||['Recursos Humanos','HUMAN_RESOURCES'].includes(department);
-  const workflowAllowed=(item:typeof catalog[number])=>item.kind==='labor_benefits_request'?administrationContext||humanResourcesContext:['blank_checks_delivery','signed_benefits_checks_delivery'].includes(item.kind)?administrationContext:true;
-  const visibleCatalog=catalog.filter(item=>(!supervisorOnly||item.kind==='contract_request'||item.kind==='contract_renewal'||item.kind==='incident_report')&&workflowAllowed(item)&&(!assigned||assigned.includes(item.kind)||payrollWorkflowKinds.includes(item.kind)));
+  const workflowDepartment=canSeeBenefitsInDepartment(session,department)?benefitsAccountDepartment(session):'';
+  const workflowAllowed=(item:typeof catalog[number])=>!(payrollWorkflowKinds.includes(item.kind)&&administrativeChecksBlocked(session.email))&&(['Administrator','Administrative'].includes(session.role)||(item.kind==='labor_benefits_request'?workflowDepartment==='Recursos Humanos':['blank_checks_delivery','signed_benefits_checks_delivery'].includes(item.kind)?workflowDepartment==='Administración':true));
+  const visibleCatalog=catalog.filter(item=>(!supervisorOnly||item.kind==='incident_report')&&workflowAllowed(item)&&(!assigned||assigned.includes(item.kind)||payrollWorkflowKinds.includes(item.kind))&&(!['sim','marbete','payment'].includes(item.kind)||session.role==='Administrator'||assigned?.includes(item.kind)));
   const responsibleContacts=contacts.filter((_,i)=>kind==='incident_report'?i===6||i===7:kind==='fuel_log'?i===1:kind==='modem'?i===5:kind==='device'?i===4||i===5:['sim','marbete','payment','fleet'].includes(kind)?i===4:kind==='contract_request'?i===0||i===2||i===3:i===0);
   const selected=useMemo(()=>catalog.find(item=>item.kind===kind),[kind]);
   useEffect(()=>{if(kind!=='incident_report')return;let cancelled=false;setIncidentAgenciesLoading(true);void apiFetch('/api/tickets/agencies',{credentials:'same-origin',cache:'no-store'}).then(async response=>{const data=await response.json() as {agencies?:IncidentAgency[];error?:string};if(!response.ok)throw Error(data.error||'No se pudieron cargar las agencias.');if(cancelled)return;const agencies=Array.isArray(data.agencies)?data.agencies:[];setIncidentAgencies(agencies);const groups=[...new Set(agencies.map(agency=>agency.grupo).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));setValues(current=>{const group=groups.includes(current.groupName)?current.groupName:groups.length===1?groups[0]:'';const currentCode=rows[0]?.agencyId||'';const agency=agencies.find(item=>item.codigo===currentCode&&(!group||item.grupo===group));return{...current,groupName:group,incidentDepartment:current.incidentDepartment||department,incidentAgencyId:agency?.id||'',incidentAgencyName:agency?`${agency.codigo} · ${agency.terminal}`:current.incidentAgencyName||''}})}).catch(reason=>{if(!cancelled)setError((reason as Error).message)}).finally(()=>{if(!cancelled)setIncidentAgenciesLoading(false)});return()=>{cancelled=true}},[kind,department]);

@@ -32,7 +32,7 @@ export function prepareAdministrativeForm(kind: string, values: Row, rows: Row[]
       title='Solicitud de pago de prestaciones laborales en cheque';subtitle='Recursos Humanos y Administración · Solicitud a Contabilidad';target='Contabilidad';reason=values.notes||'Solicitud de pago de prestaciones laborales mediante cheque.';
       fields=[{label:'Fecha de solicitud',value:values.requestDate},{label:'Referencia',value:values.reference||'Prestaciones laborales'}];
       const active=rows.filter(row=>row.beneficiaryName?.trim()||row.agency?.trim()||row.amount?.trim());
-      tables=[{title:`03 / PRESTACIONES SOLICITADAS · ${active.length}`,headers:['N.º','Sucursal / agencia','Beneficiario','Fecha de salida','Motivo','Monto RD$','Contacto','Pago'],rows:active.map((row,index)=>[String(index+1),row.agency,row.beneficiaryName,row.exitDate,row.exitReason,row.amount,row.contact,row.paymentMethod||'Cheque']),widths:[8,27,38,23,24,25,25,16]}];
+      tables=[{startOnPageTwo:true,title:`03 / PRESTACIONES SOLICITADAS · ${active.length}`,headers:['N.º','Sucursal / agencia','Beneficiario','Fecha de salida','Motivo','Monto RD$','Contacto','Pago'],rows:active.map((row,index)=>[String(index+1),row.agency,row.beneficiaryName,row.exitDate,row.exitReason,row.amount,row.contact,row.paymentMethod||'Cheque']),widths:[8,27,38,23,24,25,25,16]}];
     }
     if(kind==='blank_checks_delivery'){
       title='Entrega de cheques en blanco a Contabilidad';subtitle='Administración · Cheques para prestaciones y otros requerimientos';target='Contabilidad';reason=values.notes||'Entrega de cheques en blanco al Departamento de Contabilidad.';

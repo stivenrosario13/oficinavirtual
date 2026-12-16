@@ -14,11 +14,15 @@ internal static class CallCenterSupportProfile
 
 	public static bool Applies(string role, string? team, IReadOnlyDictionary<string, bool>? saved)
 	{
+		return !(saved?.GetValueOrDefault("usesCustomizedPermissions") ?? false) && IsCallCenterSupport(role, team, saved);
+	}
+
+	private static bool IsCallCenterSupport(string role, string? team, IReadOnlyDictionary<string, bool>? saved)
+	{
 		if (!role.Equals("TECHNOLOGY", StringComparison.OrdinalIgnoreCase) || team != "CALL_CENTER")
 		{
 			return false;
 		}
-		if (saved != null && saved.GetValueOrDefault("usesCustomizedPermissions")) return false;
 		if (saved != null && saved.GetValueOrDefault("profile:SUPPORT"))
 		{
 			return true;
@@ -41,13 +45,21 @@ internal static class CallCenterSupportProfile
 
 	public static void Apply(Dictionary<string, bool> effective, IReadOnlyDictionary<string, bool>? saved, string role, string? team)
 	{
-		if (!Applies(role, team, saved))
+		if (!IsCallCenterSupport(role, team, saved))
 		{
 			return;
 		}
+		bool customized = saved?.GetValueOrDefault("usesCustomizedPermissions") ?? false;
 		foreach (KeyValuePair<string, bool> item in Permissions())
 		{
-			effective[item.Key] = item.Value;
+			effective[item.Key] = customized && saved!.TryGetValue(item.Key, out bool value) ? value : item.Value;
 		}
+	}
+
+	public static Dictionary<string, bool> ForSave(Dictionary<string, bool> selected)
+	{
+		Dictionary<string, bool> permissions = Permissions();
+		foreach (KeyValuePair<string, bool> item in selected) permissions[item.Key] = item.Value;
+		return SupportProfilePolicy.ForSave(permissions, null);
 	}
 }

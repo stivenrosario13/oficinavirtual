@@ -1,0 +1,229 @@
+.reception-register {
+  --reception-header-border: #62cfff;
+  --reception-line: #2d506b;
+  --reception-panel: #0e2438;
+  --reception-muted: #b9cfe4;
+  display: grid; gap: clamp(12px, 1.8vw, 22px); min-width: 0; color: #edf6ff;
+  container-name: reception;
+  container-type: inline-size;
+}
+.reception-register :is(h1,h2,h3,p) { margin: 0; }
+.reception-register-header, .reception-register-list, .reception-form {
+  min-width: 0; padding: clamp(14px, 2.25vw, 26px); border: 1px solid var(--reception-line); border-radius: 18px; background: var(--reception-panel);
+}
+.reception-register-header {
+  display: grid; justify-items: center; gap: 18px; text-align: center;
+  padding-block: clamp(22px, 3.35vw, 42px);
+  border-color: var(--reception-header-border);
+  background: radial-gradient(ellipse at 50% -20%, #215676, #102c44 58%, #0e2337);
+}
+.reception-heading { display: grid; justify-items: center; min-width: 0; gap: 7px; }
+.reception-heading-icon {
+  display: grid; width: 48px; height: 48px; place-items: center; border: 1px solid #4e86a7; border-radius: 14px;
+  background: #153750; color: #9de4fa; margin-bottom: 3px;
+}
+.reception-heading-icon svg { width: 25px; height: 25px; }
+.reception-register-header h1 { font-size: clamp(1.55rem, 4vw, 2.65rem); line-height: 1.1; letter-spacing: -.035em; }
+.reception-register-header p { max-width: 44ch; color: var(--reception-muted); }
+.reception-register :is(button, input, select, textarea) { font: inherit; color: inherit; }
+.reception-register :is(button,input,select,textarea):focus-visible { outline: 2px solid #91c6fa; outline-offset: 2px; }
+.reception-register button {
+  display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 43px;
+  padding: 8px 12px; border: 1px solid #406788; border-radius: 9px; background: #142f49; cursor: pointer;
+}
+.reception-register button:disabled { opacity: .55; cursor: default; }
+.reception-register button:hover:not(:disabled) { background: #244464; }
+.reception-register .reception-primary, .reception-register button[aria-pressed="true"] { background: #8ac5f6; color: #0b2034; border-color: #8ac5f6; font-weight: 750; }
+.reception-register :is(.reception-primary, button[aria-pressed="true"]):hover:not(:disabled) { background: #aad7ff; }
+.reception-register button svg, .reception-row svg { flex: 0 0 auto; width: 17px; height: 17px; }
+.reception-form-actions, .reception-pages, .reception-filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reception-register-tabs { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.reception-register .reception-register-tabs > button { border-color: var(--reception-header-border); min-height: 49px; font-weight: 700; }
+.reception-register .reception-register-tabs > button:not([aria-pressed="true"]) { color: #cce6f9; background: #10283d; }
+.reception-register .reception-register-tabs > button:not([aria-pressed="true"]):hover:not(:disabled) { background: #1b3e58; }
+.reception-form { display: grid; gap: 17px; }
+.reception-form h2 { font-size: 1.18rem; }
+.reception-form > h2, .reception-form > .reception-list-heading { padding-bottom: 12px; border-bottom: 1px solid var(--reception-line); }
+.reception-form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px; }
+.reception-register label { display: grid; gap: 5px; color: #c6daec; font-size: .88rem; min-width: 0; }
+.reception-padron {
+  grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end;
+  gap: 8px 12px; padding: 13px; border: 1px solid #3a6383; border-radius: 12px; background: #102a43;
+}
+.reception-padron :is(small,p), .reception-label-dialog > p { color: #b9cfe4; font-size: .84rem; }
+.reception-padron p { grid-column: 1 / -1; }
+.reception-padron .reception-padron-match { color: #a0ead8; }
+.reception-photo-input {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; min-width: 0;
+  padding: 12px; border: 1px solid var(--reception-line); border-radius: 12px; background: #0e2034;
+}
+.reception-photo-input label { flex: 1 1 200px; }
+.reception-photo-input img, .reception-visit-person img {
+  width: 62px; height: 72px; object-fit: cover; border: 1px solid #49789a; border-radius: 9px; flex: 0 0 auto;
+}
+.reception-photo-input p { width: 100%; color: #ffbcce; }
+.reception-photo-input small { color: #b9cfe4; }
+.reception-register :is(input,select,textarea) { width: 100%; min-width: 0; min-height: 43px; box-sizing: border-box; padding: 8px 10px; border: 1px solid #406788; border-radius: 8px; background: #0b1d32; }
+.reception-register textarea { resize: vertical; }
+.reception-form-actions { justify-content: flex-end; }
+.reception-form > .reception-form-actions { border-top: 1px solid var(--reception-line); padding-top: 13px; }
+.reception-register-list { display: grid; gap: 14px; }
+.reception-list-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; }
+.reception-list-heading h2 { font-size: 1.16rem; }
+.reception-list-heading small { color: #b9cfe4; }
+.reception-filters { display: flex; flex-wrap: wrap; gap: 9px; align-items: flex-end; }
+.reception-register-list > .reception-filters {
+  padding: clamp(9px, 1.2vw, 15px); border: 1px solid var(--reception-line);
+  border-radius: 13px; background: #0a1e31;
+}
+.reception-filters label:first-child { flex: 1 1 230px; }
+.reception-timezone { display: inline-flex; align-items: center; gap: 6px; }
+.reception-timezone svg { width: 14px; height: 14px; color: #8ac5f6; }
+.reception-list-state {
+  display: grid; justify-items: center; place-content: center; gap: 9px; min-height: 108px;
+  padding: 14px; border: 1px dashed #375b75; border-radius: 13px; color: var(--reception-muted); text-align: center;
+}
+.reception-list-state svg { width: 23px; height: 23px; color: #9ecdec; }
+.reception-row {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(115px, .8fr) minmax(115px, .8fr); gap: 12px;
+  align-items: start; padding: 13px; border: 1px solid #294a66; border-radius: 10px; background: #102941;
+}
+.reception-row > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.reception-row h3 { font-size: 1rem; }
+.reception-row p, .reception-row small { color: #b9cfe4; }
+.reception-row time { font-variant-numeric: tabular-nums; font-size: .9rem; }
+.reception-visit-row { grid-template-columns: minmax(0, 1.8fr) repeat(2, minmax(0, .9fr)) auto; }
+.reception-row > .reception-visit-actions {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+  padding-top: 10px; border-top: 1px solid var(--reception-line);
+}
+.reception-row > .reception-visit-person { display: flex; align-items: flex-start; gap: 10px; }
+.reception-visit-person > div { display: grid; gap: 4px; min-width: 0; }
+.reception-event-desk {
+  display: grid; grid-template-columns: minmax(185px, .8fr) minmax(0, 2.2fr); gap: 14px; align-items: start;
+}
+.reception-event-queue {
+  display: grid; gap: 7px; min-width: 0; max-height: 560px; overflow: auto;
+  padding: 12px; border: 1px solid var(--reception-line); border-radius: 13px; background: #0a1e31;
+}
+.reception-event-queue h3 { font-size: .95rem; padding: 2px 0 4px; }
+.reception-register .reception-event-queue > button {
+  display: grid; justify-content: stretch; gap: 3px; min-width: 0; text-align: start; overflow-wrap: anywhere;
+}
+.reception-event-queue time { font-size: .81rem; color: var(--reception-muted); }
+.reception-register .reception-event-queue > button[aria-pressed="true"] {
+  border-color: #69b7e6; background: #1b405b; color: #f2f9ff;
+}
+.reception-register .reception-event-select { display: none; }
+.reception-event-detail {
+  display: grid; gap: 14px; min-width: 0; padding: clamp(12px, 1.8vw, 20px);
+  border: 1px solid var(--reception-line); border-radius: 15px;
+  background: linear-gradient(145deg, #15334c, #10263b 60%);
+}
+.reception-event-name { display: grid; justify-items: start; gap: 5px; overflow-wrap: anywhere; }
+.reception-event-name h3 { font-size: clamp(1.05rem, 2.5vw, 1.45rem); line-height: 1.2; }
+.reception-event-name :is(p,small), .reception-attendance-summary > small { color: var(--reception-muted); }
+.reception-event-name svg { width: 15px; height: 15px; margin-right: 6px; vertical-align: text-bottom; color: #8ac5f6; }
+.reception-attendance-summary { display: grid; gap: 7px; }
+.reception-attendance-summary dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 0; }
+.reception-attendance-summary dl > div { padding: 9px; border: 1px solid #2d4b63; border-radius: 9px; background: #0b1d32; }
+.reception-attendance-summary dt { color: #b9cfe4; font-size: .78rem; }
+.reception-attendance-summary dd { margin: 2px 0 0; font-size: 1.15rem; color: #a8dfff; font-weight: 750; font-variant-numeric: tabular-nums; }
+.reception-desk-footer { display: grid; gap: 11px; padding-top: 12px; border-top: 1px solid var(--reception-line); }
+.reception-desk-footer .reception-row-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.reception-visit-row {
+  align-items: stretch; padding: 15px; border-radius: 15px; border-left: 3px solid #408cb2;
+  background: linear-gradient(125deg, #17364f 0%, #10283e 65%);
+}
+.reception-visit-row:has(.is-departed) { border-left-color: #52758e; }
+.reception-visit-person img, .reception-photo-placeholder {
+  display: grid; place-items: center; width: 64px; height: 76px; flex: 0 0 auto; border: 1px solid #5281a0; border-radius: 12px;
+  background: #173851; color: #a1cce5;
+}
+.reception-photo-placeholder svg { width: 25px; height: 25px; }
+.reception-visit-person h3 { margin-block: 3px 0; font-size: 1.06rem; line-height: 1.2; }
+.reception-visit-person .reception-visit-destination { color: #dfedf8; font-size: .9rem; }
+.reception-visit-person .reception-visit-purpose { font-size: .86rem; }
+.reception-row > .reception-visit-time {
+  align-content: start; padding: 9px 10px; border: 1px solid #2d4b63; border-radius: 10px; background: #0c2032;
+}
+.reception-visit-time strong { display: flex; align-items: center; gap: 6px; font-size: .82rem; }
+.reception-visit-time strong svg { width: 14px; height: 14px; color: #8ac5f6; }
+.reception-register .reception-row-actions .reception-delete-visit { border-color: #81536a; color: #ffdce6; }
+.reception-register .reception-row-actions .reception-delete-visit:hover:not(:disabled) { background: #482639; }
+.reception-attendee-form, .reception-roster { display: grid; gap: 9px; }
+.reception-attendee-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.reception-attendee-form { padding: 14px; background: #0a1e31; border: 1px solid var(--reception-line); border-radius: 13px; }
+.reception-attendee-form > h3, .reception-roster h3 { font-size: 1rem; }
+.reception-attendee-identity { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.reception-attendee-identity label { flex: 1 1 170px; }
+.reception-attendee-identity img { width: 54px; height: 62px; object-fit: cover; border: 1px solid #49789a; border-radius: 8px; }
+.reception-roster { border-top: 1px solid #315374; padding-top: 10px; }
+.reception-attendees-dialog {
+  box-sizing: border-box; width: min(900px, calc(100% - 24px)); max-height: 88dvh; padding: 0;
+  border: 1px solid #5280a6; border-radius: 16px; background: #0d2238; color: #edf6ff; overflow: auto;
+}
+.reception-attendees-dialog::backdrop { background: #051020ba; }
+.reception-attendees-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 16px clamp(12px, 3vw, 24px); border-bottom: 1px solid var(--reception-line); background: #153750;
+}
+.reception-attendees-header small { color: #9bdcff; }
+.reception-attendees-header h2 { font-size: clamp(1.12rem, 3vw, 1.55rem); overflow-wrap: anywhere; }
+.reception-attendees-content { display: grid; gap: 12px; padding: 16px clamp(12px, 3vw, 24px); }
+.reception-attendees-content > button { justify-self: start; }
+.reception-attendee-list { display: grid; gap: 9px; }
+.reception-register .reception-event-concluded { color: #a4eedb; font-weight: 700; }
+.reception-register .reception-qr {
+  display: block; flex: 0 0 88px; width: 88px; height: 88px;
+  background: #fff; border-radius: 6px;
+}
+.reception-row > .reception-card-credential {
+  display: grid; align-self: start; justify-items: center; gap: 7px;
+}
+.reception-card-credential > button { width: 100%; }
+.reception-roster time { color: #b9cfe4; }
+.reception-manual-attendance summary { width: fit-content; cursor: pointer; color: #b9cfe4; }
+.reception-manual-attendance form { margin-top: 10px; }
+.reception-manual-attendance form :is(.reception-error,.reception-form-actions) { grid-column: 1 / -1; }
+.reception-visit-status {
+  justify-self: start; padding: 3px 8px; border-radius: 99px; background: #174641; color: #a4eedb; font-size: .76rem; font-weight: 750;
+}
+.reception-visit-status.is-departed { background: #1d3f5c; color: #c3ddf5; }
+.reception-record-kind { color: #9fd0fa; font-size: .78rem; font-weight: 750; }
+.reception-notice, .reception-error { padding: 10px 13px; border-radius: 9px; background: #193b5c; }
+.reception-error { background: #482639; color: #ffdce6; }
+.reception-pages { justify-content: flex-end; }
+.reception-label-dialog {
+  box-sizing: border-box; width: min(420px, calc(100% - 24px)); padding: 18px; border: 1px solid #5280a6;
+  border-radius: 16px; background: #0d2238; color: #edf6ff;
+}
+.reception-label-dialog[open] { display: grid; gap: 10px; }
+.reception-label-dialog::backdrop { background: #051020ba; }
+.reception-label-dialog h2 { font-size: 1.15rem; }
+.reception-label-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
+.reception-label-heading small { color: var(--reception-muted); }
+.reception-label-dialog iframe { display: block; width: 100%; height: 214px; border: 0; border-radius: 7px; background: #fff; }
+@container reception (max-width: 680px) {
+  .reception-event-desk { grid-template-columns: minmax(0, 1fr); }
+  .reception-event-queue { display: none; }
+  .reception-register .reception-event-select { display: grid; }
+  .reception-visit-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .reception-visit-row > .reception-visit-person, .reception-visit-row > .reception-card-credential { grid-column: 1 / -1; }
+  .reception-visit-row > .reception-card-credential { grid-template-columns: auto 1fr; align-items: center; justify-items: start; }
+  .reception-visit-row .reception-card-credential > button { width: auto; }
+}
+@container reception (max-width: 520px) {
+  .reception-form-grid { grid-template-columns: minmax(0,1fr); }
+  .reception-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+  .reception-row > div:first-child { grid-column: 1 / -1; }
+  .reception-register :is(input,select,textarea) { font-size: 1rem; }
+  .reception-register-list .reception-filters > label { flex: 1 1 115px; }
+  .reception-register-list .reception-filters > label:first-child, .reception-filter-actions { flex: 1 1 100%; }
+  .reception-filter-actions > button { flex: 1; }
+  .reception-register-header > button { width: 100%; }
+  .reception-padron { grid-template-columns: minmax(0, 1fr); }
+  .reception-register .reception-register-tabs > button { flex-direction: column; font-size: .78rem; line-height: 1.25; padding-inline: 5px; }
+  .reception-attendee-identity > button { flex: 1 1 100%; }
+  .reception-attendee-actions > button { flex: 1 1 120px; }
+}

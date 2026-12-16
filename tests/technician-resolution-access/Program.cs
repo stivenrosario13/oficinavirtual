@@ -24,6 +24,13 @@ foreach(var item in cases){
  Check(effective["canResolveTickets"]&&effective["canViewSupportDashboard"],"Session enables resolution and support "+item.Role+"/"+item.Team);
  Check(!effective["canAssignTickets"]&&!effective["canManageUsers"],"No assignment or admin elevation "+item.Role+"/"+item.Team);
  foreach(var source in new[]{saved,effective}){var claim=Claim(item.SessionRole,item.Team,source);Check(claim["canResolveTickets"]&&claim["canViewSupportDashboard"]&&!claim["canManageUsers"],"Old/new claims grant only technician capabilities "+item.Role+"/"+item.Team);}
+ if(item.Marked){
+  saved["usesCustomizedPermissions"]=true;
+  saved["canAssignTickets"]=true;
+  effective=Effective(item.SessionRole,item.Team,saved);
+  var claim=Claim(item.SessionRole,item.Team,saved);
+  Check(new[]{effective,claim}.All(p=>p["canResolveTickets"]&&p["canViewSupportDashboard"]&&!p["canAssignTickets"]),"Customized technician keeps personal access "+item.Role+"/"+item.Team);
+ }
 }
 foreach(var marker in new[]{"profile:SUPPORT","profile:DEPARTMENT_MANAGER","profile:WAREHOUSE_REQUESTER"}){var saved=Denied();saved[marker]=true;Check(!IsTech("GENERAL_SERVICES",null,saved),"Excludes "+marker);var effective=Effective("GeneralServices",null,saved);var claim=Claim("GeneralServices",null,effective);Check(!effective["canResolveTickets"]&&!claim["canResolveTickets"],"Non-technician restriction survives session refresh "+marker);}
 var manager=Denied();manager["canManageDepartment"]=true;Check(!IsTech("GENERAL_SERVICES",null,manager),"Excludes legacy manager");
@@ -59,10 +66,17 @@ try{
  var canWork=database.GetMethod("CanWorkTicket",flags)!;
  var technicianId=rows[1].Id;var agency=Guid.NewGuid();await Exec(connection,$"INSERT dbo.agencies VALUES('{agency}')");
  async Task<bool> CanWork(string assigned,string department,string role,string? team,bool assign=false){var ticket=Guid.NewGuid();await using(var cmd=new SqlCommand("INSERT dbo.support_tickets VALUES(@ticket,@agency,@assigned,@department,@team)",connection)){cmd.Parameters.AddWithValue("@ticket",ticket);cmd.Parameters.AddWithValue("@agency",agency);cmd.Parameters.AddWithValue("@assigned",assigned);cmd.Parameters.AddWithValue("@department",department);cmd.Parameters.AddWithValue("@team",(object?)team??DBNull.Value);await cmd.ExecuteNonQueryAsync();}await using var tx=(SqlTransaction)await connection.BeginTransactionAsync();var allowed=await (Task<bool>)canWork.Invoke(null,[connection,tx,ticket,technicianId,role,team,assign,CancellationToken.None])!;await tx.RollbackAsync();return allowed;}
- foreach(var scope in new[]{("GENERAL_SERVICES","GeneralServices",(string?)null),("GENERAL_SERVICES","GeneralServices","WORKSHOP"),("TECHNOLOGY","Technology","TECHNICIANS"),("HUMAN_RESOURCES","HumanResources",(string?)null),("COMMUNICATION","Department:COMMUNICATION",(string?)null)}){
+ foreach(var scope in new[]{("GENERAL_SERVICES","GeneralServices",(string?)null),("GENERAL_SERVICES","GeneralServices","WORKSHOP"),("TECHNOLOGY","Technology","TECHNICIANS"),("TECHNOLOGY","Technology","CALL_CENTER"),("TECHNOLOGY","Technology","TECHNICAL_FAILURE"),("TECHNOLOGY","Technology","WORKSHOP"),("HUMAN_RESOURCES","HumanResources",(string?)null),("COMMUNICATION","Department:COMMUNICATION",(string?)null)}){
   Check(await CanWork(technicianId,scope.Item1,scope.Item2,scope.Item3),"Assigned ticket authorized "+scope.Item1+"/"+scope.Item3);
   Check(!await CanWork(Guid.NewGuid().ToString(),scope.Item1,scope.Item2,scope.Item3),"Other technician ticket denied "+scope.Item1+"/"+scope.Item3);
   Check(!await CanWork(technicianId,"WAREHOUSE",scope.Item2,scope.Item3),"Other department denied "+scope.Item1+"/"+scope.Item3);
+ }
+ Check(await CanWork(Guid.NewGuid().ToString(),"TECHNOLOGY","Technology","CALL_CENTER",assign:true),"Call Center support keeps its shared team queue");
+ var workshopTechnicianId=rows[7].Id;
+ var validAssignee=database.GetMethod("ValidTicketAssignee",flags)!;
+ await using(var tx=(SqlTransaction)await connection.BeginTransactionAsync()){
+  Check(await (Task<bool>)validAssignee.Invoke(null,[connection,tx,workshopTechnicianId,"TECHNOLOGY","TECHNICIANS","SUPPORT","QA",CancellationToken.None])!,"Technology workshop technician can receive field tickets");
+  await tx.RollbackAsync();
  }
  Check(await CanWork("qa."+technicianId+"@local","GENERAL_SERVICES","GeneralServices",null),"Historical email assignment accepted");
  Check(await CanWork("qa."+technicianId,"GENERAL_SERVICES","GeneralServices",null),"Historical login assignment accepted");

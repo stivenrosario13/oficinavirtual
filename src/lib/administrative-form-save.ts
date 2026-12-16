@@ -9,6 +9,8 @@ import {apiFetch} from './api-fetch';
 import {buildWarehouseRequestPdf} from '../components/vite/warehouseRequestPdf';
 
 export async function saveAdministrativeForm(kind:string,draft:AdministrativeDraft,department:string,session:PortalSession,editing?:DocumentDetail){
+  department=editing?.department||department;
+  if(kind==='labor_benefits_request')draft.values.responsible='Contabilidad';
   if(kind==='internet')return saveInternetForm(draft,session,editing);
   const prepared=prepareAdministrativeForm(kind,draft.values,draft.rows,draft.phones,department,session);
   const error=validateAdministrativeForm(kind,draft.values,draft.rows,draft.phones,prepared);

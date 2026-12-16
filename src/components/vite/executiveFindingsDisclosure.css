@@ -1,0 +1,28 @@
+.executive-findings-disclosure {
+  min-width: 0;
+  padding: 16px 20px;
+  border: 1px solid #35586e;
+  border-radius: 14px;
+  color: #eef8ff;
+  background: #10283b;
+}
+.executive-findings-disclosure > .executive-findings-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #eaf7fc;
+  font-size: 1.15rem;
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+}
+.executive-findings-toggle small { color: #83dff0; font-size: .8rem; }
+.executive-findings-toggle:focus-visible { outline: 2px solid #78dfef; outline-offset: 3px; }
+.executive-findings-disclosure .executive-finding-details { margin-top: 12px; }
+.executive-findings-disclosure .executive-finding-list details { margin-top: 10px; }

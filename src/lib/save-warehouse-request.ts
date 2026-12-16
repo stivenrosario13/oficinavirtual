@@ -1,5 +1,5 @@
 import { apiFetch as fetch } from "@/lib/api-fetch";
-type Confirmation = { id: number; warehouseRequest?: { number?: string } };
+type Confirmation = { id: number; warehouseRequest?: { number?: string; ticketNumber?: number | null } };
 type ApiPayload = Partial<Confirmation> & {
   code?: unknown;
   message?: unknown;

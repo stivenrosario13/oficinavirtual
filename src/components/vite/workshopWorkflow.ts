@@ -1,7 +1,13 @@
 export type WorkshopStatus="SENT"|"RECEIVED"|"REPAIR"|"REPLACEMENT"|"INVENTORY"|"PART_REPLACEMENT"|"DISCHARGED"|"DELIVERED";
 export type WorkshopEvent={id:string;action:string;status:WorkshopStatus;note?:string;actorName:string;actorLogin:string;occurredAt:string;replacementSerial?:string;movementId?:string};
-export type WorkshopCase={pendingWarehouse?:boolean;canReceiveWarehouse?:boolean;isManualEntry?:boolean;canDelete?:boolean;notes?:string;componentType?:string;agencyId?:string;agencyCode?:string;agencyName?:string;ticketId?:string;id:string;documentNumber:string;qrToken:string;equipmentType:string;serialNumber:string;quantity:number;department:string;deliveredByName?:string;senderName:string;returnName:string;sentAt:string;status:WorkshopStatus;failureCause:string;receivedByName?:string;receivedAt?:string;replacementSerial?:string;canOperate:boolean;events:WorkshopEvent[]};
+export type WorkshopCase={pendingWarehouse?:boolean;canReceiveWarehouse?:boolean;canDeliverAsIs?:boolean;isManualEntry?:boolean;canDelete?:boolean;notes?:string;componentType?:string;agencyId?:string;agencyCode?:string;agencyName?:string;ticketId?:string;id:string;documentNumber:string;qrToken:string;equipmentType:string;serialNumber:string;quantity:number;department:string;deliveredByName?:string;senderName:string;returnName:string;sentAt:string;status:WorkshopStatus;failureCause:string;receivedByName?:string;receivedAt?:string;replacementSerial?:string;canOperate:boolean;events:WorkshopEvent[]};
 export const workshopLabels:Record<WorkshopStatus,string>={SENT:"Pendiente de recibir",RECEIVED:"Entradas / órdenes recibidas",REPAIR:"En reparación",REPLACEMENT:"Reemplazo de equipo",PART_REPLACEMENT:"Reemplazo de pieza",DISCHARGED:"Sin reparación",INVENTORY:"Inventario de Taller",DELIVERED:"Enviado a Almacén"};
+export const workshopWasSent = (item: WorkshopCase) =>
+ item.events.some(event => event.action === "DELIVER" || event.action === "DELIVER_AS_IS");
+export const workshopWasReceivedInWarehouse = (item: WorkshopCase) =>
+ item.events.some(event => event.action === "WAREHOUSE_RECEIVE");
+export const workshopPendingWarehouse = (item: WorkshopCase) =>
+ item.status === "DELIVERED" && workshopWasSent(item) && !workshopWasReceivedInWarehouse(item);
 export function workshopCode(raw:string){
  let text=raw.trim();
  for(let attempt=0;attempt<2;attempt+=1){try{const decoded=decodeURIComponent(text);if(decoded===text)break;text=decoded;}catch{break;}}

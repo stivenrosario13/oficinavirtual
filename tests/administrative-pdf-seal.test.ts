@@ -80,14 +80,14 @@ it.each(['received','approved','rejected','cancelled'])('ubica el sello %s en la
  for(const target of draw.mock.instances)expect(target.doc.getPages().indexOf(target)).toBe(0);
  save(`marbete-${status}`,output);
 });
-it('sella la primera página de PDF históricos sin agregar una constancia ni modificar el original',async()=>{
+it('añade los sellos en una portada de PDF históricos y conserva las páginas originales',async()=>{
  const source=await PDFDocument.load(await buildAdministrativeFormPdf(input));
  source.setSubject('REAL-ADMINISTRATIVE-FORM-V376|RECEIPT_SIGNATURE_PAGE=1');
  const count=source.getPageCount(),draw=vi.spyOn(PDFPage.prototype,'drawRectangle');
  const original=await source.save(),snapshot=original.slice();
  const output=await buildReceiptCopy(original,item,logo,'https://example.invalid');
  expect(original).toEqual(snapshot);
- expect((await PDFDocument.load(output)).getPageCount()).toBe(count);
+ expect((await PDFDocument.load(output)).getPageCount()).toBe(count+1);
  for(const page of draw.mock.instances)expect(page.doc.getPages().indexOf(page)).toBe(0);
  save('historico-recibido',output);
 });

@@ -35,7 +35,7 @@ it('keeps marked administrative identity with custom permissions and legacy mark
  }
 });
 it('restores sidebar sections without granting extra permissions',()=>{
- const html=renderToStaticMarkup(<AdministrativeNavigation section="files" canSupport={false} canAudit={false} onSelect={()=>{}}/>);
+ const html=renderToStaticMarkup(<AdministrativeNavigation section="files" canViewForms canSupport={false} canAudit={false} onSelect={()=>{}}/>);
  expect(html).toContain('Archivos y comunicaciones');expect(html).toContain('Formularios administrativos');expect(html).toContain('Solicitudes a Almacén');expect(html).not.toContain('>Soporte<');expect(html).not.toContain('Auditoría operativa');expect(html).toContain('aria-current="page"');
 });
 it('shows support and audit when granted',()=>{

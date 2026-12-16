@@ -1,0 +1,61 @@
+.executive-warehouse-report {
+  display: grid;
+  gap: 16px;
+  padding: clamp(14px, 2.2vw, 24px);
+  border: 1px solid #35586e;
+  border-radius: 14px;
+  background: #10283b;
+  color: #eef8ff;
+}
+.executive-warehouse-report header,
+.executive-warehouse-actions,
+.executive-warehouse-report nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.executive-warehouse-report header { justify-content: space-between; }
+.executive-warehouse-report h3 { margin: 0 0 4px; font-size: 1.2rem; }
+.executive-warehouse-report p { margin: 4px 0; color: #b8d1df; }
+.executive-warehouse-report p[role="alert"] { color: #ffb4bc; }
+.executive-warehouse-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 10px;
+}
+.executive-warehouse-filters label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  font-size: .88rem;
+  color: #c9ddea;
+}
+.executive-warehouse-report :is(input, select, button) {
+  min-width: 0;
+  min-height: 41px;
+  padding: 7px 10px;
+  border: 1px solid #49728a;
+  border-radius: 8px;
+  background: #0a2032;
+  color: #f0f8ff;
+  font: inherit;
+}
+.executive-warehouse-report button { background: #16394e; cursor: pointer; }
+.executive-warehouse-report button:disabled { opacity: .5; cursor: default; }
+.executive-warehouse-report :is(input, select, button):focus-visible { outline: 2px solid #78dfef; outline-offset: 2px; }
+.executive-warehouse-note { font-size: .85rem; }
+.executive-warehouse-actions { margin: 12px 0; }
+.executive-warehouse-actions strong { margin-inline-end: auto; }
+.executive-warehouse-actions button:last-child { background: #7edfed; color: #072431; font-weight: 700; }
+.executive-warehouse-table { overflow: auto; }
+.executive-warehouse-table table { width: 100%; min-width: 530px; border-collapse: collapse; }
+.executive-warehouse-table :is(th, td) {
+  padding: 9px 10px;
+  border-block-end: 1px solid #29495e;
+  text-align: start;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.executive-warehouse-table th { background: #173a4d; color: #bfe8f5; }
+.executive-warehouse-report nav { justify-content: end; padding-top: 12px; }

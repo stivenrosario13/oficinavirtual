@@ -10,16 +10,17 @@ export async function buildWorkshopFormPdf(items:WorkshopCase[],logo:string){
  const [{PDFDocument,StandardFonts,rgb},{default:QRCode},{drawWarehouseCustodySeal}]=await Promise.all([import('pdf-lib'),import('qrcode'),import('./warehouseCustodySealPdf')]);
  const item=items[0];if(!item)throw new Error('No hay equipos para generar el formulario.');
  const work=[...item.events].reverse().find(e=>e.action==='WORK');
- const delivered=item.events.find(e=>e.action==='DELIVER'),received=item.events.find(e=>e.action==='WAREHOUSE_RECEIVE');
+ const delivered=item.events.find(e=>e.action==='DELIVER'||e.action==='DELIVER_AS_IS'),received=item.events.find(e=>e.action==='WAREHOUSE_RECEIVE');
  const route=item.status==='DISCHARGED'?'DISCHARGED':work?.status||[...item.events].reverse().find(e=>['REPAIR','PART','REPLACE'].includes(e.action))?.status||item.status;
- const latest=work||[...item.events].reverse().find(e=>!['DELIVER','WAREHOUSE_RECEIVE'].includes(e.action));
- const title=item.status==='SENT'||item.status==='RECEIVED'?'ENTRADA A TALLER':route==='DISCHARGED'?'SIN REPARACIÓN':route==='PART_REPLACEMENT'||route==='REPLACEMENT'?'REEMPLAZO DE PIEZAS':'REPARACIÓN';
+ const latest=work||[...item.events].reverse().find(e=>!['DELIVER','DELIVER_AS_IS','WAREHOUSE_RECEIVE'].includes(e.action));
+ const direct=delivered?.action==='DELIVER_AS_IS';
+ const title=direct?'ENVÍO DIRECTO A ALMACÉN':item.status==='SENT'||item.status==='RECEIVED'?'ENTRADA A TALLER':route==='DISCHARGED'?'SIN REPARACIÓN':route==='PART_REPLACEMENT'||route==='REPLACEMENT'?'REEMPLAZO DE PIEZAS':'REPARACIÓN';
  const date=(value?:string)=>value?new Date(/[zZ]|[+-]\d\d:\d\d$/.test(value)?value:value+'Z'):undefined;
  const time=(value?:string)=>date(value)?.toLocaleString('es-DO',{timeZone:'America/Santo_Domingo',hour12:false})||'';
  const origin=typeof window==='undefined'?'https://realagencias.runasp.net':window.location.origin;
  const pdf=await buildWarehouseRequestDocument({
   number:item.documentNumber,department:item.department,agency:{codigo:item.agencyCode||'Sin agencia',terminal:item.agencyName||'Solicitud del departamento',grupo:''},
-  priority:'MEDIUM',notes:[item.failureCause,item.notes,delivered&&work?.note?'Trabajo: '+work.note:''].filter(Boolean).join('\n'),
+  priority:'MEDIUM',notes:[item.failureCause,item.notes,direct?delivered?.note:delivered&&work?.note?'Trabajo: '+work.note:''].filter(Boolean).join('\n'),
   lines:items.map(i=>({kind:'EQUIPMENT',name:i.equipmentType,quantity:i.quantity,serial:i.serialNumber,note:''})),
   createdBy:item.senderName,createdByLogin:'',createdAt:date(item.sentAt),logoData:logo,origin,destination:'Taller',
   workshop:{title,handoff:!!delivered,status:received?'Recibido en Almacén':item.pendingWarehouse?'Almacén · pendiente de recibir':workshopLabels[item.status],receivedBy:delivered?(received?.actorName||'Pendiente en Almacén'):item.receivedByName||'',receivedAt:time(delivered?received?.occurredAt:item.receivedAt),work:work?.note||latest?.note||''},

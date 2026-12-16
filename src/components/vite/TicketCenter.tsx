@@ -17,6 +17,7 @@ import './departmentTicketCreate.css';
 import './callCenterSupervisorRouting.css';
 import './supervisorTicketFollowup.css';
 import {submitTicketResolution} from '@/lib/submit-ticket-resolution';
+import {canResolveTicketsOffline, canStoreTicketResolution, queueTicketResolution, readTicketJobs, retryTicketResolution, storeAssignedTickets, type TicketResolutionJob} from '@/lib/offline-ticket-resolution';
 import {canRequestModemChange} from '@/lib/internet-ticket-request';
 import WarehouseInventoryDeleteButton from './WarehouseInventoryDeleteButton';
 import {
@@ -70,6 +71,8 @@ import {
   X,
 } from "lucide-react";
 import type { PortalSession } from "@/lib/session";
+import SupportCaseFacts from "./SupportCaseFacts";
+import { supervisorAssignmentLabel } from "@/lib/supervisor-assignment-label";
 import { deviceDate as parseDeviceDate } from "@/lib/display";
 import type { SupportNavigationTarget } from "@/App";
 const SupportChat = lazySection(() => import("@/components/vite/SupportChat"));
@@ -1341,8 +1344,8 @@ export default function TicketCenter({
   const [agencies, setAgencies] = useState<TicketAgency[]>([]);
   const [catalog, setCatalog] = useState<SupportDepartment[]>([]);
   const [departmentMetrics, setDepartmentMetrics] = useState<
-    Record<string, SupportDepartmentMetric>
-  >({});
+    Record<string, SupportDepartmentMetric> | null
+  >(null);
   const [technicians, setTechnicians] = useState<Technician[]>([]);
   const [agencyTransitions, setAgencyTransitions] = useState<
     AgencyTransition[]
@@ -1557,9 +1560,11 @@ export default function TicketCenter({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const resolutionInFlight=useRef(false);
+  const resolutionSubmissionIds = useRef(new Map<string, string>());
   const [resolvingTicketId,setResolvingTicketId]=useState<string|null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [queuedResolutions, setQueuedResolutions] = useState<TicketResolutionJob[]>([]);
   const ticketLocationUrl = (ticket: {
     codigo: string;
     terminal: string;
@@ -1749,8 +1754,8 @@ export default function TicketCenter({
     !session.permissions.canManageDepartment &&
     !!session.supportDepartment &&
     session.supportTeam !== "WAREHOUSE" &&
-    session.supportTeam !== "WORKSHOP" &&
-    (session.supportTeam === "TECHNICIANS" ||
+    (session.supportTeam !== "WORKSHOP" || session.permissions["profile:TECHNICIAN"] === true) &&
+    (session.permissions["profile:TECHNICIAN"] === true || session.supportTeam === "TECHNICIANS" ||
       !session.permissions.canAssignTickets);
   const [workspaceDepartment, setWorkspaceDepartment] = useState<string | null>(
     session.role === "Department" ? session.supportDepartment : session.role === "Administrator" ||
@@ -1971,14 +1976,7 @@ export default function TicketCenter({
           ? ["TECHNICIANS"]
           : ["CALL_CENTER", "TECHNICAL_FAILURE", "TECHNICIANS"];
   const strictTechnologyTechnician =
-    session.role !== "Administrator" &&
-    !session.permissions.canManageDepartment &&
-    !!session.supportDepartment &&
-    !isMaintenanceOperator &&
-    // El equipo Técnicos siempre usa su bandeja personal. Esto también cubre
-    // cuentas antiguas que conservaron por error el permiso de asignación.
-    (session.supportTeam === "TECHNICIANS" ||
-      !session.permissions.canAssignTickets);
+    startsInPersonalTechnicianWorkspace && !isMaintenanceOperator;
   const maintenanceDepartment = isDedicatedMaintenancePortal
     ? maintenanceSelectedDepartment || ""
     : session.supportDepartment || workspaceDepartment || "";
@@ -2380,6 +2378,8 @@ export default function TicketCenter({
   const maintenanceOnly = !!maintenanceEntry || isMaintenanceOperator || supportStage === "maintenance";
   const departmentOverviewOnly =
     !maintenanceOnly &&
+    navigationTarget?.kind !== "TICKET" &&
+    navigationTarget?.kind !== "FINDING" &&
     !strictTechnologyTechnician &&
     !reportAgency &&
     session.role !== "GroupAdministrator" &&
@@ -2420,7 +2420,7 @@ export default function TicketCenter({
         if (departmentOverviewOnly) {
           const directory = await readTicketResource<{
             departments: SupportDepartment[];
-          }>("/api/support/directory", undefined, 10_000);
+          }>(session.role==="Department"?"/api/support/catalog":"/api/support/directory", undefined, 10_000);
           setCatalog(
             Array.isArray(directory.departments) ? directory.departments : [],
           );
@@ -2433,9 +2433,10 @@ export default function TicketCenter({
             7_000,
           )
             .then((overview) => {
+              if(!Array.isArray(overview.metrics))return;
               setDepartmentMetrics(
                 Object.fromEntries(
-                  (Array.isArray(overview.metrics) ? overview.metrics : []).map(
+                  overview.metrics.map(
                     (metric) => [metric.department, metric],
                   ),
                 ),
@@ -2468,6 +2469,7 @@ export default function TicketCenter({
           )
           .map((ticket) => normalizeSupportTicket(ticket));
         setTickets(loadedTickets);
+        if (canResolveTicketsOffline(session)) void storeAssignedTickets(session, loadedTickets).catch(() => undefined);
         setManagement((current) =>
           Object.fromEntries(
             loadedTickets.map((ticket) => [
@@ -2504,13 +2506,29 @@ export default function TicketCenter({
         setLoading(false);
       }
     },
-    [refreshSupportResources, loadAgencyTransitions, loadMaintenanceMovements, session.role, maintenanceOnly, maintenanceFormOpen, departmentOverviewOnly],
+    [refreshSupportResources, loadAgencyTransitions, loadMaintenanceMovements, session, maintenanceOnly, maintenanceFormOpen, departmentOverviewOnly],
   );
+
+  useEffect(() => {
+    if (!canResolveTicketsOffline(session)) return;
+    let mounted = true;
+    const read = () => void readTicketJobs(session.id).then(jobs => { if (mounted) setQueuedResolutions(jobs); }).catch(() => undefined);
+    const receive = (event: MessageEvent) => {
+      if (event.data?.type !== 'TICKET_QUEUE_UPDATED' || event.data.owner !== session.id) return;
+      if (event.data.confirmed) setNotice(`Ticket #${event.data.ticketNumber} sincronizado con sus evidencias.`);
+      read();
+      void load(true);
+    };
+    read();
+    window.addEventListener('ticket-queue-changed', read);
+    navigator.serviceWorker?.addEventListener('message', receive);
+    return () => { mounted = false; window.removeEventListener('ticket-queue-changed', read); navigator.serviceWorker?.removeEventListener('message', receive); };
+  }, [load, session]);
 
   useEffect(() => {
     if (
       (session.role === "GroupAdministrator" && supervisorInboxRequestKey) ||
-      (navigationTarget?.kind === "TICKET" &&
+      ((navigationTarget?.kind === "TICKET" || navigationTarget?.kind === "FINDING") &&
         navigationTarget.requestKey != null)
     )
       void load(true);
@@ -2579,6 +2597,47 @@ export default function TicketCenter({
       setError((saveError as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const [agencyDirectoryExporting,setAgencyDirectoryExporting] = useState(false);
+  const exportAgencyDirectory = async () => {
+    if (agencyDirectoryExporting) return;
+    setAgencyDirectoryExporting(true);
+    setError("");
+    try {
+      const {agencies: rows,catalogComplete} = await request<{agencies: TicketAgency[]; catalogComplete?: boolean}>("/api/tickets/agencies");
+      if (!Array.isArray(rows) || catalogComplete === false) throw new Error("El servidor devolvió un directorio incompleto. Intenta de nuevo.");
+      if (!rows.length) throw new Error("El directorio no tiene agencias para exportar.");
+      const {Workbook} = await import("exceljs");
+      const workbook = new Workbook();
+      const sheet = workbook.addWorksheet("Agencias", {views:[{state:"frozen",ySplit:1}]});
+      sheet.columns = [
+        {header:"Código",key:"codigo",width:18,style:{numFmt:"@"}},
+        {header:"Terminal",key:"terminal",width:60},
+        {header:"Grupo",key:"grupo",width:35},
+        {header:"Región",key:"region",width:24},
+        {header:"Dirección",key:"direccion",width:45},
+        {header:"Sector",key:"sector",width:28},
+        {header:"Municipio",key:"municipio",width:27},
+        {header:"Provincia",key:"provincia",width:27},
+        {header:"Latitud",key:"latitude",width:16},
+        {header:"Longitud",key:"longitude",width:16},
+      ];
+      sheet.addRows(rows.map(row=>({...row,codigo:String(row.codigo)})));
+      sheet.getRow(1).eachCell(cell=>{
+        cell.font={bold:true,color:{argb:"FFFFFFFF"}};
+        cell.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF0F6C9C"}};
+      });
+      sheet.autoFilter={from:"A1",to:`J${sheet.rowCount}`};
+      const bytes=await workbook.xlsx.writeBuffer();
+      downloadBlob(new Blob([bytes as BlobPart],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),
+        `agencias-oficina-virtual-${new Date().toISOString().slice(0,10)}.xlsx`);
+      setNotice(`Se exportaron ${rows.length.toLocaleString("es-DO")} agencias.`);
+    } catch (reason) {
+      setError(reason instanceof Error?reason.message:"No se pudo exportar el directorio de agencias.");
+    } finally {
+      setAgencyDirectoryExporting(false);
     }
   };
 
@@ -4490,9 +4549,17 @@ export default function TicketCenter({
   const resolvedFindingCount = workspaceFindings.filter((finding) =>
     isSolvedCase(finding.status),
   ).length;
+  const pinnedTicket = tickets.find(ticket =>
+    (directTicketFocus && (directTicketFocus.id === ticket.id ||
+      (!directTicketFocus.id && directTicketFocus.ticketNumber === ticket.ticketNumber))) ||
+    (navigationKind === "TICKET" && expandedTicketId === ticket.id &&
+      (navigationTicketId === ticket.id || (!navigationTicketId && navigationTicketNumber === ticket.ticketNumber))),
+  );
   const visible = useMemo(
-    () =>
-      workspaceTickets.filter((ticket) => {
+    () => [
+      ...(pinnedTicket ? [pinnedTicket] : []),
+      ...workspaceTickets.filter((ticket) => {
+        if (ticket.id === pinnedTicket?.id) return false;
         if(ticketWorkspaceView === "transfers")return callCenterDestination(ticket) === transferDestination
           && transferDestination !== null
           && (statusFilter === "ALL" || (statusFilter === "ACTIVE" ? !resolvedStatuses.has(ticket.status) : ticket.status === statusFilter))
@@ -4543,7 +4610,7 @@ export default function TicketCenter({
         // internos escalados por Call Center; ambos deben entrar en su
         // bandeja activa sin perder el origen del caso.
         const matchesTicketKind =
-          session.supportTeam === "TECHNICAL_FAILURE"
+          strictTechnologyTechnician || session.supportTeam === "TECHNICAL_FAILURE"
             ? ticket.ticketType === "SUPPORT" ||
               ticket.ticketType === "INTERNAL"
             : ticket.ticketType === ticketTypeFilter;
@@ -4598,7 +4665,9 @@ export default function TicketCenter({
               .includes(normalized))
         );
       }),
+    ],
     [
+      pinnedTicket,
       workspaceTickets,
       normalized,
       statusFilter,
@@ -4674,7 +4743,6 @@ export default function TicketCenter({
       ? "history"
       : supervisorTrackingView === "process" ? "process"
       : target.status === "IN_PROGRESS" ||
-          target.status === "PENDING" ||
           !!target.assignedTechnicianId
         ? "process"
         : "active";
@@ -4686,8 +4754,8 @@ export default function TicketCenter({
     if (targetIndex < 0) return;
     setTicketPage(Math.floor(targetIndex / ticketsPerPage) + 1);
     setExpandedTicketId(target.id);
-    setTicketActionMode("evidence");
-    setExpandedHistoryTicketId(target.id);
+    setTicketActionMode(null);
+    setExpandedHistoryTicketId(null);
     directTicketFocusRef.current = false;
     setDirectTicketFocus(null);
     window.setTimeout(
@@ -4872,7 +4940,7 @@ export default function TicketCenter({
   const reportBaseTickets = useMemo(
     () =>
       workspaceTickets.filter((ticket) => {
-        if (ticket.ticketType !== ticketTypeFilter) return false;
+        if (!strictTechnologyTechnician && ticket.ticketType !== ticketTypeFilter) return false;
         if (lockedTechnologyTeam) {
           const assignedToCurrentUser =
             ticket.isAssignedToCurrentUser === true ||
@@ -6970,7 +7038,7 @@ export default function TicketCenter({
   const currentUserId = String(session.id);
   const canRouteTicket = session.permissions.canAssignTickets;
   const isCallCenter =
-    session.role === "Technology" && session.supportTeam === "CALL_CENTER";
+    session.role === "Technology" && session.supportTeam === "CALL_CENTER" && !strictTechnologyTechnician;
   const isTechnologyDispatcher =
     session.role === "Administrator" ||
     (session.role === "Technology" &&
@@ -7004,7 +7072,7 @@ export default function TicketCenter({
   const ticketIsAssignedToCurrentUser = (ticket: Ticket) => ticketAssignedToSession(ticket, session);
   const canViewTicketEvidence = (ticket: Ticket) =>
     (session.role === "GroupAdministrator" && supervisorCreatedTicket(ticket, session)) ||
-    (session.role === "Department" && ticketIsAssignedToCurrentUser(ticket)) ||
+    ((session.role === "Department" || session.role === "HumanResources") && ticketIsAssignedToCurrentUser(ticket)) ||
     ((session.role === "Technology" || session.role === "GeneralServices" || session.role === "GroupAdministrator") &&
       ticketIsAssignedToCurrentUser(ticket)) ||
     (!isSelectedPersonnelView &&
@@ -7013,13 +7081,8 @@ export default function TicketCenter({
         session.supportTeam === "TECHNICAL_FAILURE" ||
         isDepartmentSupportAdministrator));
   const requiresTechnicianGpsEvidence = (ticket: Ticket) =>
-    (isTechnologyTechnician && ticketIsAssignedToCurrentUser(ticket)) ||
-    (session.role === "GroupAdministrator" &&
-      ticketIsAssignedToCurrentUser(ticket)) ||
-    (isSelectedPersonnelView &&
-      personnelKind === "TECHNICIANS" &&
-      String(ticket.assignedTechnicianId || "").toLowerCase() ===
-        String(technicianFilter).toLowerCase());
+    session.role === "GroupAdministrator" && ticketIsAssignedToCurrentUser(ticket);
+  const canQueueTicket = (ticket: Ticket) => canResolveTicketsOffline(session) && ticketIsAssignedToCurrentUser(ticket);
   const isAssignedInternalSupervisor = (ticket: Ticket) =>
     ticketIsAssignedToCurrentUser(ticket) &&
     session.role === "GroupAdministrator";
@@ -7027,8 +7090,9 @@ export default function TicketCenter({
     (!isCallCenter || effectiveTechnologyTeam(ticket) === "CALL_CENTER") &&
     (session.role !== "GroupAdministrator" || ticketIsAssignedToCurrentUser(ticket)) &&
     (session.role !== "Department" || ticket.assignedDepartment === session.supportDepartment) &&
+    (session.role === "GroupAdministrator" || session.permissions.canResolveTickets) &&
     !resolvedStatuses.has(ticket.status) &&
-    ((isTechnologyTechnician
+    ((isTechnologyTechnician || canResolveTicketsOffline(session)
       ? ticketIsAssignedToCurrentUser(ticket)
       : session.permissions.canResolveTickets) ||
       isAssignedInternalSupervisor(ticket));
@@ -7082,7 +7146,7 @@ export default function TicketCenter({
         if (assignedTeam === "TECHNICIANS")
           return (
             technician.supportTeam === "TECHNICIANS" ||
-            (!technician.supportTeam && technician.isTechnician)
+            ((!technician.supportTeam || technician.supportTeam === "WORKSHOP") && technician.isTechnician)
           );
         return isTechnologySupport || technician.isTechnician;
       }
@@ -7113,7 +7177,7 @@ export default function TicketCenter({
     if (draft.assignedTeam === "TECHNICIANS")
       return (
         item.isTechnician &&
-        (!item.supportTeam || item.supportTeam === "TECHNICIANS")
+        (!item.supportTeam || item.supportTeam === "TECHNICIANS" || item.supportTeam === "WORKSHOP")
       );
     return (
       item.isTechnician ||
@@ -7146,7 +7210,7 @@ export default function TicketCenter({
     .toLocaleLowerCase("es");
   const matchesResponsibleQuery = (item: Technician) =>
     !responsibleNeedle ||
-    `${item.name} ${item.id} ${item.supportTeam || ""}`
+    `${item.name} ${item.id} ${item.supportTeam || ""} ${(item.groups || []).join(" ")}`
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .toLocaleLowerCase("es")
@@ -7700,14 +7764,35 @@ export default function TicketCenter({
       setError("Puedes adjuntar un máximo de 8 evidencias.");
       return;
     }
+    const assignedTechnician = canQueueTicket(ticket);
+    resolutionInFlight.current = true;
+    setResolvingTicketId(ticket.id);
     setSaving(true);
     setError("");
     try {
+      if (assignedTechnician && !resolutionSubmissionIds.current.has(ticket.id) &&
+          (!navigator.onLine || await canStoreTicketResolution(session.id))) {
+        await queueTicketResolution({
+          owner: session.id, ticketId: ticket.id, ticketNumber: ticket.ticketNumber,
+          status: values.status === "CLOSED" ? "CLOSED" : "RESOLVED", resolution: values.resolution.trim(),
+          replacementSerial: values.replacementSerial.trim(), removedSerial: values.removedSerial.trim(), evidence: values.evidence,
+        });
+        setNotice(`Ticket #${ticket.ticketNumber} guardado en el dispositivo. Pendiente de sincronizar.`);
+        setExpandedTicketId(null);
+        setExpandedHistoryTicketId(null);
+        setTicketActionMode(null);
+        return;
+      }
       const form = new FormData();
       form.append("status", values.status === "CLOSED" ? "CLOSED" : "RESOLVED");
       form.append("resolution", values.resolution.trim());
       form.append("replacementSerial", values.replacementSerial.trim());
       form.append("removedSerial", values.removedSerial.trim());
+      if (assignedTechnician) {
+        const submissionId = resolutionSubmissionIds.current.get(ticket.id) ?? crypto.randomUUID();
+        resolutionSubmissionIds.current.set(ticket.id, submissionId);
+        form.append("submissionId", submissionId);
+      }
       const requiresGps = requiresTechnicianGpsEvidence(ticket);
       if (requiresGps) {
         const location = ticketEvidenceLocations[ticket.id];
@@ -7738,9 +7823,8 @@ export default function TicketCenter({
         form.append("locationCapturedAt", location.capturedAt);
       }
       values.evidence.forEach((file) => form.append("evidence", file));
-      resolutionInFlight.current=true;
-      setResolvingTicketId(ticket.id);
-      await submitTicketResolution(ticket.id,form);
+      await submitTicketResolution(ticket.id,form,{owner:assignedTechnician?session.id:undefined});
+      resolutionSubmissionIds.current.delete(ticket.id);
       setNotice(`Ticket #${ticket.ticketNumber} resuelto con evidencia.`);
       setExpandedTicketId(null);
       setExpandedHistoryTicketId(null);
@@ -8206,7 +8290,7 @@ export default function TicketCenter({
       ticketBelongsToTechnologyTeam(ticket, selectedTechnologyTeam) ||
       ((strictTechnologyTechnician || session.role === "GroupAdministrator") && assignedToCurrentUser);
     return (
-      ticket.ticketType === ticketTypeFilter &&
+      (strictTechnologyTechnician || ticket.ticketType === ticketTypeFilter) &&
       (!lockedTechnologyTeam ||
         ticketBelongsToTechnologyTeam(ticket, lockedTechnologyTeam) ||
         (strictTechnologyTechnician && assignedToCurrentUser)) &&
@@ -8478,12 +8562,13 @@ export default function TicketCenter({
                 (item) => item.isActive,
               ).length;
               const liveDepartmentMetric = departmentOverviewOnly
-                ? departmentMetrics[department.code]
+                ? departmentMetrics?.[department.code]
                 : calculatedDepartmentMetrics[department.code];
-              const departmentCounts = liveDepartmentMetric || {tickets: 0, findings: 0, solutions: 0};
+              const noCount=departmentOverviewOnly && departmentMetrics===null?"—":0;
+              const departmentCounts = liveDepartmentMetric || {tickets:noCount, findings:noCount, solutions:noCount};
               const departmentTickets = departmentCounts.tickets;
-              const supervisorDepartmentPending = liveDepartmentMetric?.supervisorPending ?? 0;
-              const supervisorDepartmentResolved = liveDepartmentMetric?.supervisorResolved ?? 0;
+              const supervisorDepartmentPending = liveDepartmentMetric?.supervisorPending ?? noCount;
+              const supervisorDepartmentResolved = liveDepartmentMetric?.supervisorResolved ?? noCount;
               const departmentPendingFindings = departmentCounts.findings;
               const departmentSolutions = departmentCounts.solutions;
               return (
@@ -8552,7 +8637,7 @@ export default function TicketCenter({
                     {session.role === "GroupAdministrator" ? (
                       <>
                         <span>
-                          <strong>{liveDepartmentMetric?.supervisorTotal ?? 0}</strong>
+                          <strong>{liveDepartmentMetric?.supervisorTotal ?? noCount}</strong>
                           <small>Total</small>
                         </span>
                         <span>
@@ -8736,6 +8821,12 @@ export default function TicketCenter({
           <CheckCircle2 /> {notice}
         </div>
       )}
+      {!!queuedResolutions.length && <section className="ticket-notice" aria-label="Resoluciones pendientes de sincronizar">
+        <ul>{queuedResolutions.map(job => <li key={job.id}>
+          Ticket #{job.ticketNumber} · {job.error || 'Pendiente de sincronizar'}
+          {job.error && <button type="button" onClick={() => void retryTicketResolution(job).catch(() => setError('No se pudo reintentar el envío.'))}>Reintentar</button>}
+        </li>)}</ul>
+      </section>}
       {showRegionCards && <section aria-label="Regiones del departamento">
         <h2>Selecciona una región</h2>
         <nav className="support-section-tabs support-primary-three" aria-label="Regiones">
@@ -8745,7 +8836,6 @@ export default function TicketCenter({
             <span className="support-section-count">{regionCounts.get(region)!.tickets} tickets · {regionCounts.get(region)!.findings} hallazgos <ArrowRight /></span>
           </button>)}
         </nav>
-        {!!(regionCounts.get(unknownSupportRegion)!.tickets + regionCounts.get(unknownSupportRegion)!.findings) && <button onClick={() => selectWorkspaceRegion(unknownSupportRegion)}>{unknownSupportRegion}: {regionCounts.get(unknownSupportRegion)!.tickets} tickets · {regionCounts.get(unknownSupportRegion)!.findings} hallazgos</button>}
       </section>}
       {supportStage === "home" && !showRegionCards &&
         !isMaintenanceOperator &&
@@ -8823,7 +8913,7 @@ export default function TicketCenter({
               </span>
               <span className="support-section-copy">
                 <em>CENTRO OPERATIVO</em>
-                <strong>Tickets</strong>
+                <strong>Tickets vía supervisores</strong>
                 <small>
                   Consulta, asigna y da seguimiento a las incidencias del
                   departamento.
@@ -8934,7 +9024,6 @@ export default function TicketCenter({
                 {
                   workspaceTickets.filter(
                     (ticket) =>
-                      (session.role === "GroupAdministrator" || ticket.ticketType === "SUPPORT") &&
                       ticketIsAssignedToCurrentUser(ticket) &&
                       !resolvedStatuses.has(ticket.status),
                   ).length
@@ -8978,7 +9067,6 @@ export default function TicketCenter({
                 {
                   workspaceTickets.filter(
                     (ticket) =>
-                      (session.role === "GroupAdministrator" || ticket.ticketType === "SUPPORT") &&
                       ticketIsAssignedToCurrentUser(ticket) &&
                       successfulStatuses.has(ticket.status),
                   ).length
@@ -9525,7 +9613,7 @@ export default function TicketCenter({
               </span>
               <span className="support-section-copy">
                 <em>CENTRO OPERATIVO</em>
-                <strong>Tickets</strong>
+                <strong>Tickets vía supervisores</strong>
                 <small>
                   Consulta, asigna y da seguimiento únicamente a las incidencias
                   de{" "}
@@ -9807,7 +9895,7 @@ export default function TicketCenter({
                           : supportStage === "tickets"
                             ? ticketTypeFilter === "INTERNAL"
                               ? "Tickets internos"
-                              : "Tickets de soporte"
+                              : "Tickets vía supervisores"
                             : findingView === "menu"
                               ? "Hallazgos automáticos"
                               : findingView === "pending"
@@ -9833,6 +9921,10 @@ export default function TicketCenter({
             </div>
             <div className="agency-directory-header-actions">
               <b>{agencyDirectoryRows.length} resultados</b>
+              <button type="button" disabled={agencyDirectoryExporting} onClick={() => void exportAgencyDirectory()}>
+                <Download />
+                {agencyDirectoryExporting?"Exportando agencias…":"Exportar todas las agencias"}
+              </button>
               <button
                 type="button"
                 onClick={() => void downloadAgencyDirectoryTemplate()}
@@ -14448,7 +14540,7 @@ export default function TicketCenter({
                               .filter(isSupervisorAssignee)
                               .map((item) => (
                                 <option value={item.id} key={item.id}>
-                                  {item.name} · Supervisor
+                                  {supervisorAssignmentLabel(item)}
                                 </option>
                               ))}
                           </optgroup>
@@ -16991,10 +17083,7 @@ export default function TicketCenter({
                       )
                       .map((item) => (
                         <option key={item.id} value={item.id}>
-                          {item.name}
-                          {item.isAgencySupervisor
-                            ? " · Supervisor"
-                            : " · Técnico"}
+                          {isSupervisorAssignee(item) ? supervisorAssignmentLabel(item) : `${item.name} · Técnico`}
                         </option>
                       ))}
                   </select>
@@ -17138,6 +17227,18 @@ export default function TicketCenter({
                           {ticketActionMode ? <ArrowLeft /> : <X />}
                         </button>
                       </div>
+                    )}
+                    {isExpanded && (
+                      <SupportCaseFacts
+                        type={ticket.ticketType}
+                        department={departments[ticket.assignedDepartment] || ticket.assignedDepartment}
+                        category={ticketCategoryChoices.find(([code]) => code === ticket.category)?.[1] ||
+                          categories[ticket.category] || ticket.category}
+                        creator={ticket.createdByName}
+                        assignee={ticket.assignedTechnicianName ||
+                          technicians.find(person => person.id === ticket.assignedTechnicianId)?.name}
+                        assigned={!!ticket.assignedTechnicianId}
+                      />
                     )}
                     <div className="ticket-card-head">
                       <div>
@@ -17567,7 +17668,7 @@ export default function TicketCenter({
                                     setResponsibleQuery(event.target.value)
                                   }
                                   placeholder="Buscar por nombre..."
-                                  aria-label="Buscar responsable por nombre"
+                                  aria-label="Buscar responsable por nombre o grupo"
                                 />
                                 <select
                                   aria-label="Responsable asignado"
@@ -17609,7 +17710,7 @@ export default function TicketCenter({
                                       .filter(isSupervisorAssignee)
                                       .map((item) => (
                                         <option value={item.id} key={item.id}>
-                                          {item.name} · Supervisor
+                                          {supervisorAssignmentLabel(item)}
                                         </option>
                                       ))}
                                   </optgroup>
@@ -17916,12 +18017,11 @@ export default function TicketCenter({
                                       desde tus archivos.
                                     </small>
                                     <small>
-                                      {session.role === "GroupAdministrator" &&
-                                      requiresTechnicianGpsEvidence(ticket)
+                                      {requiresTechnicianGpsEvidence(ticket)
                                         ? `Visita presencial obligatoria: el GPS debe coincidir con ${ticket.terminal} dentro de ${TICKET_AGENCY_RADIUS_METERS} m.`
-                                        : requiresTechnicianGpsEvidence(ticket)
-                                          ? "Visita técnica: la cámara capturará GPS, coordenadas y precisión al tomar las fotos."
-                                          : "Asistencia remota: puedes adjuntar fotos normales sin GPS."}
+                                        : canQueueTicket(ticket)
+                                          ? "Guarda las fotos sin GPS. Si estás sin conexión, se enviarán cuando vuelva internet."
+                                          : "Puedes adjuntar fotos sin GPS."}
                                     </small>
                                   </span>
                                   <input
@@ -18023,7 +18123,7 @@ export default function TicketCenter({
                                 {ticketActionMode === "transfer" && canEscalateCallCenterTicket(ticket) && (
                                   <div className="call-center-supervisor-routing">
                                     <SearchSelect label="Grupo del supervisor *" value={callCenterSupervisorGroup[ticket.id]||""} options={callCenterSupervisorGroupOptions.map(group=>({value:group,label:group}))} onChange={group=>{setCallCenterSupervisorGroup(previous=>({...previous,[ticket.id]:group}));setCallCenterSupervisors(previous=>({...previous,[ticket.id]:""}))}} placeholder="Buscar y seleccionar grupo" required/>
-                                    <SearchSelect label="Supervisor *" value={callCenterSupervisors[ticket.id]||""} options={supervisorsForCallCenterGroup(callCenterSupervisorGroup[ticket.id]||"").map(person=>({value:person.id,label:person.name}))} onChange={supervisor=>setCallCenterSupervisors(previous=>({...previous,[ticket.id]:supervisor}))} placeholder="Buscar y seleccionar supervisor" disabled={!callCenterSupervisorGroup[ticket.id]} required/>
+                                    <SearchSelect label="Supervisor *" value={callCenterSupervisors[ticket.id]||""} options={supervisorsForCallCenterGroup(callCenterSupervisorGroup[ticket.id]||"").map(person=>({value:person.id,label:supervisorAssignmentLabel(person)}))} onChange={supervisor=>setCallCenterSupervisors(previous=>({...previous,[ticket.id]:supervisor}))} placeholder="Buscar y seleccionar supervisor" disabled={!callCenterSupervisorGroup[ticket.id]} required/>
                                     <button type="button" disabled={saving || !callCenterSupervisors[ticket.id]} onClick={()=>void routeTicket(ticket,true,callCenterSupervisors[ticket.id])}><Share2 /> Escalar a supervisor</button>
                                   </div>
                                 )}
@@ -18111,15 +18211,15 @@ export default function TicketCenter({
                                   ) && (
                                     <div className="ticket-resolution-submit" style={{gridColumn:'1 / -1'}}>
                                     {error&&<p role="alert" className="alert">{error}</p>}
-                                    {resolvingTicketId===ticket.id&&<p role="status" aria-live="polite">Enviando solución y fotografías. Esperando confirmación del servidor…</p>}
+                                    {resolvingTicketId===ticket.id&&<p role="status" aria-live="polite">{canQueueTicket(ticket) ? 'Guardando la solución y las fotografías en el dispositivo…' : 'Enviando solución y fotografías. Esperando confirmación del servidor…'}</p>}
                                     <button
                                       type="button"
-                                      disabled={saving}
+                                      disabled={saving || queuedResolutions.some(job => job.ticketId === ticket.id)}
                                       onClick={() =>
                                         void resolveTicketWithEvidence(ticket)
                                       }
                                     >
-                                      <CheckCircle2 /> {resolvingTicketId===ticket.id?'Guardando resolución…':'Resolver con evidencia'}
+                                      <CheckCircle2 /> {resolvingTicketId===ticket.id?'Guardando resolución…':canQueueTicket(ticket)?'Guardar resolución':'Resolver con evidencia'}
                                     </button>
                                     </div>
                                   )}
@@ -18455,7 +18555,7 @@ export default function TicketCenter({
                       </option>
                       {findingAssigneeChoices.map((item) => (
                         <option key={item.id} value={item.id}>
-                          {item.name}
+                          {isSupervisorAssignee(item) ? supervisorAssignmentLabel(item) : item.name}
                         </option>
                       ))}
                     </select>
@@ -18939,8 +19039,8 @@ export default function TicketCenter({
                         onChange={(event) =>
                           setResponsibleQuery(event.target.value)
                         }
-                        placeholder="Buscar responsable por nombre..."
-                        aria-label="Buscar responsable por nombre"
+                        placeholder="Buscar responsable por nombre o grupo..."
+                        aria-label="Buscar responsable por nombre o grupo"
                       />
                       <select
                         value={draft.assignedTechnicianId}
@@ -18974,7 +19074,7 @@ export default function TicketCenter({
                             .filter(isSupervisorAssignee)
                             .map((item) => (
                               <option key={item.id} value={item.id}>
-                                {item.name} · Supervisor
+                                {supervisorAssignmentLabel(item)}
                               </option>
                             ))}
                         </optgroup>
@@ -19322,6 +19422,15 @@ export default function TicketCenter({
                     >
                       <div>
                         <strong>{finding.title}</strong>
+                        <SupportCaseFacts
+                          type="FINDING"
+                          department={departments[finding.department] || finding.department}
+                          category={finding.title}
+                          creator={finding.supervisorName}
+                          assignee={finding.assignedTechnicianName ||
+                            technicians.find(person => person.id === finding.assignedTechnicianId)?.name}
+                          assigned={!!finding.assignedTechnicianId}
+                        />
                         <span>
                           {finding.codigo} · {finding.terminal}
                         </span>
@@ -19390,11 +19499,7 @@ export default function TicketCenter({
                                   )
                                   .map((item) => (
                                     <option key={item.id} value={item.id}>
-                                      {item.name}
-                                      {item.isAgencySupervisor ||
-                                      item.role === "GroupAdministrator"
-                                        ? " · Supervisor"
-                                        : " · Técnico"}
+                                      {isSupervisorAssignee(item) ? supervisorAssignmentLabel(item) : `${item.name} · Técnico`}
                                     </option>
                                   ))}
                               </select>

@@ -14,9 +14,34 @@ import WeekendLoanDetail from './WeekendLoanDetail';
 import IncidentTicketDecisions from './IncidentTicketDecisions';
 import WarehouseAllocationForm from "./WarehouseAllocationForm";
 import { submitDocumentAction } from "@/lib/document-action";
+import LaborBenefitsProgress from './LaborBenefitsProgress';
+import {canRebuildLaborBenefitsPdf} from '@/lib/labor-benefits-pdf';
+import {isLaborBenefits} from '@/lib/labor-benefits-workflow';
+import {buildWarehouseRequestPdf, type WarehouseRequestLineKind} from './warehouseRequestPdf';
 import './institutionalDocuments.css';
 import './institutionalBrandOverrides.css';
 import './institutionalDocumentViewer.css';
+
+async function rebuildWarehousePdf(item:DocumentDetail){
+  const request=item.warehouseRequest;
+  if(!request)throw new Error('La solicitud no contiene datos suficientes para reconstruir el PDF.');
+  const loan=request.weekendLoan;
+  const notes=`${loan?`PRÉSTAMO DE FIN DE SEMANA: ${loan.from} a ${loan.to}. Devolver sobrantes: ${loan.returnBy}. `:''}${item.description||''}`.trim();
+  const buffer=await buildWarehouseRequestPdf({
+    number:request.number,
+    department:item.department,
+    agency:{codigo:request.agencyCode,terminal:request.agencyName,grupo:request.agencyGroup},
+    installer:request.installerName,
+    priority:request.priority,
+    notes,
+    lines:request.lines.map(line=>({kind:line.kind as WarehouseRequestLineKind,name:line.name,quantity:line.quantity,serial:line.serial||'',note:line.note||''})),
+    createdBy:item.ownerDisplayName||item.ownerUserName,
+    createdByLogin:item.ownerLogin||item.ownerUserName,
+    createdAt:new Date(item.createdUtc),
+    origin:window.location.origin
+  });
+  return new Uint8Array(buffer);
+}
 
 export default function InstitutionalDocumentDetail({ item, onBack, onChanged, onOpenInventory: _onOpenInventory, warehouseAccess = false, warehouseAuthorizeAccess = false, initialWarehouseEdit = false, incidentOperatorAccess = false }: {
   item: DocumentDetail;
@@ -50,14 +75,21 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
   },[item]);
 
   const isPdf = item.contentType === "application/pdf";
+  const rebuildBenefits = isPdf && canRebuildLaborBenefitsPdf(item);
+  const benefitsCustody = isLaborBenefits(item) && (item.status === "cashier_received" || item.status === "paid");
+  const [sealedBenefitsKey,setSealedBenefitsKey]=useState("");
+  const benefitsKey=benefitsCustody?`${item.id}:${item.status}:${item.receivedUtc||""}`:"";
+  const custodyReady=benefitsCustody&&sealedBenefitsKey===benefitsKey;
+  const pdfUnavailable=!data||busy||(benefitsCustody&&!custodyReady);
   const receiptPoint = { x: 73.1, y: 70.9 };
   const registrationOnly=isGasolineRecord(item);
   const canOperateIncident=item.administrativeRequest?.formType==='INCIDENT_REPORT'&&(!!item.canDecideIncidentTickets||incidentOperatorAccess);
   const effectiveRecipient = !registrationOnly && (item.isRecipient || canOperateIncident || (warehouseAccess && item.recipientDepartment === "Almacén"));
   const warehouseRequest=!!item.warehouseRequest&&item.recipientDepartment==="Almacén";
   const canCancel=warehouseRequest&&(item.isOwner||warehouseAccess||item.isRecipient)&&!item.warehouseDelivery&&["pending","received","correction_requested","approved"].includes(item.status);
-  const canReceive = effectiveRecipient && !item.receivedUtc && ["pending", "correction_requested", "approved"].includes(item.status);
-  const canDecide = effectiveRecipient && item.administrativeRequest?.formType!=='INCIDENT_REPORT' && !(item.administrativeRequest?.formType==='GAS_LOG'&&item.isOwner) && (!warehouseRequest||warehouseAuthorizeAccess) && (item.channel === "requirements"
+  const incidentStage = (item as DocumentDetail & {incidentDecisionStage?: number}).incidentDecisionStage;
+  const canReceive = incidentStage !== 2 && !isLaborBenefits(item) && effectiveRecipient && !item.receivedUtc && ["pending", "correction_requested", "approved"].includes(item.status);
+  const canDecide = !isLaborBenefits(item) && effectiveRecipient && item.administrativeRequest?.formType!=='INCIDENT_REPORT' && !(item.administrativeRequest?.formType==='GAS_LOG'&&item.isOwner) && (!warehouseRequest||warehouseAuthorizeAccess) && (item.channel === "requirements"
     ? item.status === "received"
     : ["pending", "received", "correction_requested"].includes(item.status));
   const canAuthorizeDispatch=item.canAuthorizeWarehouseRequest ?? (warehouseAccess&&warehouseAuthorizeAccess&&effectiveRecipient&&item.channel==="requirements"&&item.recipientDepartment==="Almacén"&&(item.status==="received"||(item.status==="correction_requested"&&!!item.receivedUtc))&&!item.warehouseDelivery);
@@ -66,21 +98,31 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
     let cancelled = false;
     let url = "";
     setError("");
-    fetch(item.fileUrl, { credentials: "same-origin", cache: "no-store" })
-      .then(async response => {
-        if (!response.ok) throw new Error("No se pudo cargar el documento.");
-        const bytes = new Uint8Array(await response.arrayBuffer());
+    void (async()=>{
+      try{
+        const previewAvailable=(item as DocumentDetail&{filePreviewAvailable?:boolean}).filePreviewAvailable;
+        let bytes:Uint8Array;
+        if(rebuildBenefits){
+          bytes=new Uint8Array();
+        }else if(previewAvailable===false&&item.warehouseRequest&&item.contentType==='application/pdf'){
+          bytes=await rebuildWarehousePdf(item);
+        }else{
+          const response=await fetch(item.fileUrl,{credentials:'same-origin',cache:'no-store'});
+          if(response.ok)bytes=new Uint8Array(await response.arrayBuffer());
+          else if(item.warehouseRequest&&item.contentType==='application/pdf')bytes=await rebuildWarehousePdf(item);
+          else throw new Error('No se pudo cargar el documento.');
+        }
         if (cancelled) return;
         setOriginal(bytes);
-        if(item.contentType==="application/pdf")setData(current=>current??bytes);
+        if(item.contentType==="application/pdf"&&bytes.length)setData(current=>current??bytes);
         if (item.contentType.startsWith("image/")) {
-          url = URL.createObjectURL(new Blob([bytes], { type: item.contentType }));
+          url = URL.createObjectURL(new Blob([bytes.slice().buffer as ArrayBuffer], { type: item.contentType }));
           setImageUrl(url);
         }
-      })
-      .catch(reason => { if (!cancelled) setError(reason.message); });
+      }catch(reason){if(!cancelled)setError((reason as Error).message)}
+    })();
     return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
-  }, [item.id, item.fileUrl, item.contentType,item.warehouseRevision,item.administrativeRevision]);
+  }, [item.id, item.fileUrl, item.contentType,item.warehouseRevision,item.administrativeRevision,rebuildBenefits]);
 
   useEffect(() => {
     let cancelled = false;
@@ -102,12 +144,15 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
         source=new Uint8Array(await buildAdministrativeFormPdf({detailsOnlyAfterFirstPage:true,hideCustodySpaces:true,number:item.administrativeRequest!.number,title:prepared.title,subtitle:prepared.subtitle,department:item.department,createdBy:item.ownerDisplayName,createdByLogin:item.ownerLogin||item.ownerUserName,responsible:values.responsible||'YESICA MERCEDES',target:prepared.target,fields:prepared.fields,tables:prepared.tables,bodySections:prepared.bodySections,notes:prepared.reason,logoData:logo,origin:window.location.origin,createdAt:new Date(item.createdUtc)}));
       }
       const bytes = await buildReceiptCopy(source, item, logo, window.location.origin);
-      if (!cancelled) setData(bytes);
+      if (!cancelled){setData(bytes);setSealedBenefitsKey(benefitsKey);}
     })().catch(reason => {
-      if (!cancelled){setData(current=>current??original);setError(`No se pudo preparar la copia sellada: ${reason.message}. Se muestra el PDF original.`);}
+      if (!cancelled){
+        if(original.length&&!benefitsCustody)setData(current=>current??original);
+        setError(`No se pudo preparar la copia sellada: ${reason.message}`);
+      }
     });
     return () => { cancelled = true; };
-  }, [original, item, isPdf]);
+  }, [original, item, isPdf, benefitsKey, benefitsCustody]);
 
   async function action(name: string, body: object = {}) {
     const element=workspace.current;
@@ -156,7 +201,7 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
     window.setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-  const finalSealLabel = item.status === "cancelled" ? "ANULADO" : item.warehouseDelivery || item.administrativeDelivery ? "ENTREGADO Y RECIBIDO" : item.status === "approved" && (item.warehouseAssigned?.length || item.administrativeRequest&&item.administrativeRequest.formType!=="INCIDENT_REPORT") ? "AUTORIZADO A RETIRAR" : item.status === "approved" ? "AUTORIZADO" : item.status === "rejected" ? "RECHAZADO" : "RECIBIDO";
+  const finalSealLabel = item.status === "cancelled" ? "ANULADO" : benefitsCustody || item.warehouseDelivery || item.administrativeDelivery ? "ENTREGADO Y RECIBIDO" : item.status === "approved" && (item.warehouseAssigned?.length || item.administrativeRequest&&item.administrativeRequest.formType!=="INCIDENT_REPORT") ? "AUTORIZADO A RETIRAR" : item.status === "approved" ? "AUTORIZADO" : item.status === "rejected" ? "RECHAZADO" : "RECIBIDO";
   const changeZoom = (next: number) => setZoom(Math.max(60, Math.min(180, next)));
 
   return <div className={`native-doc-detail${item.channel==="requirements"&&item.recipientDepartment==="Almacén"?" warehouse-request-detail":""}`}>
@@ -164,9 +209,9 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
       <div className="document-heading-row"><button onClick={onBack}><ArrowLeft />Volver</button>
       <div className="document-heading-copy"><small>{item.department}</small><h2>{item.title}</h2><p>De {item.ownerDisplayName} · {item.recipientDepartment || "PDF archivado en Mis archivos"}</p></div></div>
       <div className="document-action-bar" role="group" aria-label="Acciones del formulario">
-      {isPdf ? <button disabled={!data || busy} onClick={() => data && downloadDocument(data, item.originalFileName)}><Download />Descargar formulario</button> : <a href={item.fileUrl}><Download />Original</a>}
-      {isPdf && <button disabled={!data || busy} onClick={printPdf}><Printer />Imprimir PDF</button>}
-      {isPdf && !registrationOnly && item.receivedUtc && <button disabled={!data || busy} onClick={() => data && downloadDocument(data, `${item.status}-${item.originalFileName}`)}><Download />PDF {finalSealLabel.toLocaleLowerCase("es-DO")}</button>}
+      {isPdf ? <button disabled={pdfUnavailable} onClick={() => data && downloadDocument(data, item.originalFileName)}><Download />Descargar formulario</button> : <a href={item.fileUrl}><Download />Original</a>}
+      {isPdf && <button disabled={pdfUnavailable} onClick={printPdf}><Printer />Imprimir PDF</button>}
+      {isPdf && !registrationOnly && item.receivedUtc && <button disabled={pdfUnavailable} onClick={() => data && downloadDocument(data, `${item.status}-${item.originalFileName}`)}><Download />PDF {finalSealLabel.toLocaleLowerCase("es-DO")}</button>}
       {canReceive && <>
         <button className="primary" disabled={busy} onClick={() => void run(() => action("receive", { sealX: receiptPoint.x, sealY: receiptPoint.y }))}><CheckCircle2 />Recibir y sellar</button>
         <button disabled={busy} onClick={() => setSigning("receive")}><PenLine />Recibir con firma</button>
@@ -176,13 +221,14 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
       {canDecide && <>
         <button disabled={busy} onClick={() => setDecision("correction")}><MessageCircleWarning />Solicitar corrección</button>
         <button disabled={busy} className="warehouse-reject" onClick={() => setDecision("reject")}><XCircle />Rechazar</button>
-        {item.channel === "requirements" && item.recipientDepartment !== "Almacén" && <button disabled={busy} className="primary warehouse-authorize" onClick={() => setDecision("approve")}><CheckCircle2 />Autorizar requerimiento</button>}
+        {item.channel === "requirements" && item.recipientDepartment !== "Almacén" && item.canAuthorizeAdministrativeRequest!==false && <button disabled={busy} className="primary warehouse-authorize" onClick={() => setDecision("approve")}><CheckCircle2 />Autorizar requerimiento</button>}
       </>}
       {canAuthorizeDispatch&&<button disabled={busy} className="primary warehouse-authorize" onClick={()=>setDecision("warehouse-approve")}><CheckCircle2/>Autorizar y colocar sello</button>}
       {canPrepareDispatch&&<button disabled={busy} className="primary" onClick={()=>setDecision("prepare")}><CheckCircle2/>Asignar equipo y serial para despachar</button>}
-      {item.isOwner && ["rejected", "correction_requested"].includes(item.status) && <button disabled={busy} onClick={() => void run(() => action("resend"))}><Send />Reenviar para revisión</button>}
+      {!isLaborBenefits(item) && item.isOwner && ["rejected", "correction_requested"].includes(item.status) && <button disabled={busy} onClick={() => void run(() => action("resend"))}><Send />Reenviar para revisión</button>}
       </div>
     </div>
+    <LaborBenefitsProgress item={item} onChanged={onChanged}/>
     {editingWarehouse&&<WarehouseRequestEditor item={item} onCancel={()=>setEditingWarehouse(false)} onSaved={async updated=>{await onChanged(updated);setEditingWarehouse(false)}}/>}
     {item.warehouseRequest?.weekendLoan&&<WeekendLoanDetail item={item} warehouse={warehouseAccess} onChanged={onChanged}/>} 
     {item.administrativeRequest?.formType==='INCIDENT_REPORT'&&<IncidentTicketDecisions item={item} operatorAccess={canOperateIncident} onChanged={onChanged}/>} 
@@ -214,7 +260,7 @@ export default function InstitutionalDocumentDetail({ item, onBack, onChanged, o
       </header>
       <div className="native-doc-detail-body">
         <div>{isPdf
-        ? <InstitutionalPdfCanvas data={data} zoom={zoom} showAdministrativeSeal={!registrationOnly&&!!item.receivedUtc&&!!item.administrativeRequest} />
+        ? <InstitutionalPdfCanvas data={benefitsCustody&&!custodyReady?null:data} zoom={zoom} showCustodySeals={custodyReady} showAdministrativeSeal={!benefitsCustody&&!registrationOnly&&!!item.receivedUtc&&!!item.administrativeRequest} />
         : imageUrl ? <img className="id-image-preview" src={imageUrl} alt={item.title} />
         : <p>Descarga el original para abrir este formato.</p>}
         </div>

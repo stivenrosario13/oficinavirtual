@@ -274,7 +274,9 @@ partial class Database
         }
         var department=WarehouseDepartmentCode(sourceDepartment);if(department is null)return (null,"El departamento solicitante no es válido.");
         if(request.DestinationType is not (null or "AGENCY" or "GROUP" or "DEPARTMENT"))return (null,"El tipo de destino de la solicitud no es válido.");
-        if(actor.Role=="GroupAdministrator"&&(request.AgencyId==Guid.Empty||request.DestinationType is not (null or "AGENCY")||!(await WarehouseRequestAgencyScope(actor,ct)).ContainsKey(request.AgencyId)))return (null,"La agencia no pertenece a los grupos asignados al supervisor.");
+        var assignedAgencyScope=await WarehouseRequestAgencyScope(actor,ct);
+        if(request.AgencyId!=Guid.Empty&&!assignedAgencyScope.ContainsKey(request.AgencyId))return (null,"La agencia no pertenece a los grupos asignados a este usuario.");
+        if(actor.Role=="GroupAdministrator"&&(request.AgencyId==Guid.Empty||request.DestinationType is not (null or "AGENCY")))return (null,"El supervisor debe seleccionar una agencia de sus grupos asignados.");
         var inventory=await WarehouseAvailableInventory(actor,ct);
         foreach(var requested in request.Lines.Where(line=>line.Kind!="RETURN"))
         {
@@ -319,14 +321,24 @@ partial class Database
     }
     async Task<Dictionary<Guid,string>> WarehouseRequestAgencyScope(DocumentActor actor,CancellationToken ct){
         await using var connection=await Open(ct);
-        var sql=actor.Role=="GroupAdministrator"?"SELECT id,grupo FROM dbo.agencies a WHERE EXISTS(SELECT 1 FROM dbo.admin_user_groups g WHERE g.user_id=@user AND g.group_name=a.grupo)":"SELECT id,grupo FROM dbo.agencies";
-        await using var command=new SqlCommand(sql,connection);command.Parameters.AddWithValue("@user",actor.Id);
+        const string sql="""
+            SELECT id,grupo FROM dbo.agencies a
+            WHERE (@groupSupervisor=0 AND NOT EXISTS(SELECT 1 FROM dbo.admin_user_groups assigned WHERE assigned.user_id=@user))
+               OR EXISTS(SELECT 1 FROM dbo.admin_user_groups g WHERE g.user_id=@user AND g.group_name=a.grupo)
+            """;
+        await using var command=new SqlCommand(sql,connection);command.Parameters.AddWithValue("@user",actor.Id);command.Parameters.AddWithValue("@groupSupervisor",actor.Role=="GroupAdministrator"?1:0);
         var rows=new Dictionary<Guid,string>();await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct))if(Guid.TryParse(reader.GetString(0),out var id))rows[id]=reader.IsDBNull(1)?"":reader.GetString(1);return rows;
     }
     public async Task<List<string>> WarehouseRequestGroups(DocumentActor actor,CancellationToken ct){
         if(!actor.Allowed||actor.WarehouseRequestsBlocked||actor.Role=="GroupAdministrator")return [];
         await using var connection=await Open(ct);
-        var sql="SELECT DISTINCT LTRIM(RTRIM(grupo)) AS name FROM dbo.agencies WHERE NULLIF(LTRIM(RTRIM(grupo)),N'') IS NOT NULL ORDER BY name";
+        var sql="""
+            SELECT DISTINCT LTRIM(RTRIM(a.grupo)) AS name FROM dbo.agencies a
+            WHERE NULLIF(LTRIM(RTRIM(a.grupo)),N'') IS NOT NULL
+              AND (NOT EXISTS(SELECT 1 FROM dbo.admin_user_groups assigned WHERE assigned.user_id=@user)
+                   OR EXISTS(SELECT 1 FROM dbo.admin_user_groups scoped WHERE scoped.user_id=@user AND scoped.group_name=a.grupo))
+            ORDER BY name
+            """;
         await using var command=new SqlCommand(sql,connection);command.Parameters.AddWithValue("@user",actor.Id);
         var groups=new List<string>();await using var reader=await command.ExecuteReaderAsync(ct);while(await reader.ReadAsync(ct))groups.Add(reader.GetString(0));return groups;
     }

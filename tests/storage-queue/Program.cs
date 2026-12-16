@@ -11,7 +11,7 @@ var remote=new Dictionary<string,byte[]>(); var idempotency=new List<string>();
 void Check(bool ok,string label){if(!ok)throw new Exception(label);checks++;Console.WriteLine("PASS "+label);}
 var api=new HttpClient(new Handler(async request=>{
     requests++; var path=request.RequestUri!.AbsolutePath;
-    if(path=="/v1/whoami")return Json(new{tenant="qa"});
+    if(path=="/v1/whoami")return denied?new(HttpStatusCode.Unauthorized){Content=JsonContent.Create(new{error=new{code="invalid_api_key"}})}:Json(new{tenant="qa"});
     if(path=="/v1/usage"){
         usageRequests++;
         if(usageUnavailable){var busy=new HttpResponseMessage(HttpStatusCode.TooManyRequests){Content=JsonContent.Create(new{error=new{code="rate_limit"}})};busy.Headers.RetryAfter=new(TimeSpan.FromMinutes(2));return busy;}
@@ -90,9 +90,11 @@ clock=clock.Date.AddDays(1).AddSeconds(1);await dailyQueue.ProcessOne(default);
 Check(dailyQueue.Status().Complete==2,"Medianoche UTC reanuda el presupuesto diario");
 
 var deniedQueue=Queue("denied");StorageFiles.Queue=deniedQueue;denied=true;
-await StorageFiles.Store(pdf,"denied",default);await deniedQueue.ProcessOne(default);previous=requests;
+await StorageFiles.Store(pdf,"denied",default);await deniedQueue.ProcessOne(default);previous=requests;var deniedUploads=uploads;
+var sqlFallback=await StorageFiles.Store(Encoding.UTF8.GetBytes("%PDF-1.7\ndatabase fallback"),"denied-fallback",default);
+Check(!StorageFiles.IsReference(sqlFallback),"Con la API bloqueada conserva el PDF nuevo en SQL");
 clock=clock.AddDays(1);await deniedQueue.ProcessOne(default);
-Check(deniedQueue.Status().State=="blocked"&&requests==previous,"401/403 no se reintenta automáticamente");
+Check(deniedQueue.Status().State=="blocked"&&uploads==deniedUploads,"401/403 solo comprueba la credencial, sin repetir la subida");
 denied=false;deniedQueue.Resume();await deniedQueue.ProcessOne(default);
 Check(deniedQueue.Status().Complete==1,"Permite reanudar después de corregir credencial");
 

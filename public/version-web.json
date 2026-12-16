@@ -1,8 +1,10 @@
 {
-  "release": "V543-WEB-20261119-1845",
-  "apiRelease": "V543-WEB-20261119-1845",
-  "builtAt": "2026-11-19T18:45:00-04:00",
+  "release": "V581-GRUPOS-TODOS-USUARIOS-COMPILACION-LIMPIA-20261124",
+  "apiRelease": "V581-GRUPOS-TODOS-USUARIOS-COMPILACION-LIMPIA-20261124",
+  "builtAt": "2026-11-23T19:05:00-04:00",
   "changes": [
+    "v574-groups-only-top-tab-original-layout-preserved-20261123",
+    "v573-group-assignment-visible-for-every-department-and-profile-clean-build-20261123",
     "v543-payroll-forms-modal-only-department-scoped-no-requester-fields-20261119",
     "v542-three-administrative-payroll-forms-visible-to-primary-administrator-20261119",
     "v537-payroll-benefits-checks-three-step-visible-first-cards-monster-v524-compatible-20261118",
@@ -682,5 +684,5 @@
   "selectedFolderTheme": "dark-tree-selection-no-global-white-v491",
   "managerTicketControl": "department-users-dedicated-view-back-to-cards-v496",
   "incidentReports": "individual-ticket-date-compensation-and-restricted-group-reports-v518",
-  "cacheGuard": "payroll-forms-modal-only-v543-20261119-1845"
+  "cacheGuard": "groups-top-tab-only-original-layout-v574"
 }

@@ -39,9 +39,72 @@
   renderReportDetails=function(host,report){baseRenderReportDetails(host,report);var rows=(Array.isArray(report.findingDetails)?report.findingDetails:[]).map(function(row){return window.V520FindingsPdf&&window.V520FindingsPdf.enrich?window.V520FindingsPdf.enrich(row):row;}),cards=host.querySelectorAll(".v520-finding-list details");cards.forEach(function(card,index){var row=rows[index],grid=card.querySelector(".v520-finding-grid");if(!row||!grid)return;grid.insertBefore(detailArticle("Por qué se creó automáticamente",valueOr(row.triggerReason,"La respuesta registrada activó una regla de incumplimiento.")),grid.firstChild);grid.insertBefore(detailArticle("Respuesta registrada en Auditoría de campo",valueOr(row.sourceAnswer,"Respuesta no disponible.")),grid.firstChild);grid.insertBefore(detailArticle("Pregunta de Auditoría de campo",valueOr(row.sourceQuestion,"Pregunta no identificada.")),grid.firstChild);});var button=host.querySelector(".v520-finding-details>header button");if(button){button.textContent="Descargar PDF detallado";button.onclick=function(event){event.preventDefault();event.stopImmediatePropagation();downloadFindingsPdf(rows,"Período consultado: "+formatDate(report.fromUtc)+" — "+formatDate(report.toUtc));};}};
   var renderWithPdfButton=renderReportDetails;
   renderReportDetails=function(host,report){renderWithPdfButton(host,report);var button=host.querySelector(".v520-finding-details>header button");if(!button)return;var clean=button.cloneNode(true);button.replaceWith(clean);clean.textContent="Descargar PDF detallado";clean.addEventListener("click",function(){downloadFindingsPdf(Array.isArray(report.findingDetails)?report.findingDetails:[],"Período consultado: "+formatDate(report.fromUtc)+" — "+formatDate(report.toUtc));});};
-  var reportBusy=false;
-  async function enhanceReport(){var host=Array.from(document.querySelectorAll(".executive-reports")).find(function(node){return /reporte ejecutivo global/i.test(node.textContent||"");});if(!host||reportBusy)return;reportBusy=true;try{var dates=host.querySelectorAll('input[type="date"]'),params=new URLSearchParams();if(dates[0]&&dates[0].value)params.set("from",dates[0].value);if(dates[1]&&dates[1].value)params.set("to",dates[1].value);var response=await fetch("/api/executive-report"+(params.size?"?"+params.toString():""),{credentials:"same-origin",cache:"no-store"});var body=await response.json();if(!response.ok)throw new Error(body.error||"No se pudo cargar el detalle de hallazgos.");renderReportDetails(host,body);}catch(error){var old=host.querySelector(".v520-finding-details");if(old)old.remove();var section=document.createElement("section");section.className="v520-finding-details";section.appendChild(text("p","v520-finding-empty","El resumen continúa disponible. No fue posible cargar el detalle: "+error.message));host.appendChild(section);}finally{reportBusy=false;}}
-  function placeFindingDetails(){var host=document.querySelector(".executive-reports"),section=host&&host.querySelector(".v520-finding-details"),toolbar=host&&host.querySelector(".executive-date-toolbar");if(section&&toolbar&&toolbar.nextElementSibling!==section)toolbar.insertAdjacentElement("afterend",section);}
-  document.addEventListener("click",function(event){var target=event.target.closest(".executive-date-toolbar button");if(target)setTimeout(enhanceReport,500);});
-  var observer=new MutationObserver(function(){installSearch();placeFindingDetails();if(document.querySelector(".executive-reports")&&!document.querySelector(".v520-finding-details"))enhanceReport();});observer.observe(document.documentElement,{childList:true,subtree:true});installSearch();enhanceReport();placeFindingDetails();
+  var report=undefined;
+  function installFindingDisclosure(){
+    var toolbar=document.querySelector(".executive-reports > .executive-date-toolbar");
+    if(!toolbar){if(report&&report.request)report.request.abort();report=undefined;return;}
+    if(report&&report.toolbar===toolbar&&report.panel.isConnected)return;
+    if(report&&report.request)report.request.abort();
+    var panel=text("section","executive-findings-disclosure v520-finding-disclosure");
+    panel.setAttribute("aria-label","Diagnósticos, soluciones y trazabilidad");
+    var toggle=text("button","executive-findings-toggle");
+    toggle.type="button";
+    toggle.setAttribute("aria-expanded","false");
+    toggle.setAttribute("aria-controls","v520-finding-body");
+    toggle.appendChild(text("span","","Diagnósticos, soluciones y trazabilidad"));
+    var action=toggle.appendChild(text("small","","Expandir"));
+    var body=text("div","v520-finding-body");
+    body.id="v520-finding-body";
+    body.hidden=true;
+    panel.append(toggle,body);
+    toolbar.insertAdjacentElement("afterend",panel);
+    var view={toolbar:toolbar,panel:panel,body:body,request:null};
+    report=view;
+    toggle.addEventListener("click",function(){
+      var expanded=toggle.getAttribute("aria-expanded")==="true";
+      toggle.setAttribute("aria-expanded",String(!expanded));
+      action.textContent=expanded?"Expandir":"Ocultar";
+      body.hidden=expanded;
+      if(expanded){
+        if(view.request)view.request.abort();
+        body.replaceChildren();
+      }else{
+        loadFindingDetails(view);
+      }
+    });
+  }
+  async function loadFindingDetails(view){
+    if(view.body.hidden||!view.panel.isConnected)return;
+    if(view.request)view.request.abort();
+    var request=new AbortController();
+    view.request=request;
+    var message=text("p","v520-finding-empty","Cargando hallazgos…");
+    message.setAttribute("role","status");
+    view.body.replaceChildren(message);
+    try{
+      var dates=view.toolbar.querySelectorAll('input[type="date"]'),params=new URLSearchParams();
+      if(dates[0]&&dates[0].value)params.set("from",dates[0].value);
+      if(dates[1]&&dates[1].value)params.set("to",dates[1].value);
+      var response=await fetch("/api/executive-report"+(params.size?"?"+params.toString():""),{credentials:"same-origin",cache:"no-store",signal:request.signal});
+      var data=await response.json();
+      if(!response.ok)throw new Error(data.error||"No se pudo cargar el detalle de hallazgos.");
+      if(request.signal.aborted||!view.panel.isConnected||view.body.hidden)return;
+      view.body.replaceChildren();
+      renderReportDetails(view.body,data);
+    }catch(error){
+      if(!request.signal.aborted&&view.panel.isConnected&&!view.body.hidden)message.textContent=error.message||"No se pudo cargar el detalle de hallazgos.";
+    }finally{
+      if(view.request===request)view.request=null;
+    }
+  }
+  document.addEventListener("click",function(event){
+    if(report&&event.target.closest(".executive-date-toolbar button")){
+      var view=report;
+      setTimeout(function(){if(report===view)loadFindingDetails(view);},500);
+    }
+  });
+  var observer=new MutationObserver(function(){installSearch();installFindingDisclosure();});
+  observer.observe(document.documentElement,{childList:true,subtree:true});
+  installSearch();
+  installFindingDisclosure();
 })();

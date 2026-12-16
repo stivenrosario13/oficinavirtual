@@ -1,0 +1,10 @@
+.users-access-workspace .access-sport-toggle {
+  width: 100%;
+  justify-content: space-between;
+  text-align: start;
+  margin: 0 0 4px;
+}
+.users-access-workspace .access-sport-group > div:not([hidden]) {
+  padding-inline: 12px;
+  margin-bottom: 10px;
+}

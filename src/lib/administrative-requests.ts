@@ -1,4 +1,5 @@
 import { apiFetch as fetch } from "@/lib/api-fetch";
+import {isLaborBenefits,benefitsBelongsToDepartment} from './labor-benefits-workflow';
 const departmentNames: Record<string, string> = {
   WAREHOUSE: 'Almacén',
   ADMINISTRATIVE: 'Administración',
@@ -13,12 +14,17 @@ export function administrativeDepartmentName(department?: string): string {
 }
 
 export function belongsToAdministrativeRequests(
-  row: { recipientDepartment?: string | null; department: string; isOwner?: boolean },
+  row: { recipientDepartment?: string | null; department: string; isOwner?: boolean; isRecipient?: boolean; administrativeRequest?: {formType?: string | null; assetType?: string | null} | null },
   department?: string,
 ): boolean {
+  const request=row.administrativeRequest;
+  if(request && (request.formType==='FLEET'||request.formType==='MODEM'||
+    ((!request.formType||request.formType==='GENERAL')&&(request.assetType==='FLOTA'||request.assetType==='MODEM'))))return true;
+  if(row.isOwner||row.isRecipient)return true;
   if(!department)return row.recipientDepartment === 'Administración';
   const name=administrativeDepartmentName(department);
-  return row.recipientDepartment===name||(row.department===name&&row.isOwner===true);
+  if(isLaborBenefits(row))return benefitsBelongsToDepartment(row,name);
+  return row.recipientDepartment===name;
 }
 
 export async function saveAdministrativeRequest(url: string, body: FormData, method: 'POST' | 'PUT' = 'POST'): Promise<void> {

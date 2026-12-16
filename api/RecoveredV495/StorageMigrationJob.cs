@@ -10,7 +10,7 @@ using Microsoft.Extensions.Hosting;
 
 internal sealed class StorageMigrationJob : BackgroundService
 {
-	private record JobState(string State, string Message, StorageMigrationReport? Report, DateTime? StartedAt, DateTime? FinishedAt, DateTime NextScan, long StagedBytesAtPause = 0L, StorageMigrationRunner.ReleaseStatus? Release = null);
+	private record JobState(string State, string Message, StorageMigrationReport? Report, DateTime? StartedAt, DateTime? FinishedAt, DateTime NextScan, long StagedBytesAtPause = 0L, StorageMigrationRunner.ReleaseStatus? Release = null, bool RescanRequested = false);
 
 	private readonly Database database;
 
@@ -43,6 +43,7 @@ internal sealed class StorageMigrationJob : BackgroundService
 				state = new JobState("idle", "Estado de migración no disponible; el sitio continuará activo", null, null, null, default, 0L);
 			}
 		}
+		StorageFiles.DatabaseFallbackStored += RequestDatabaseFallbackScan;
 	}
 
 	private void Persist()
@@ -104,6 +105,27 @@ internal sealed class StorageMigrationJob : BackgroundService
 		return flag;
 	}
 
+	private void RequestDatabaseFallbackScan()
+	{
+		lock (sync)
+		{
+			bool running = state.State == "running";
+			state = state with
+			{
+				State = running ? state.State : "queued",
+				Message = "Archivo conservado en SQL; traslado automático pendiente",
+				NextScan = DateTime.UtcNow.AddSeconds(5.0),
+				FinishedAt = null,
+				RescanRequested = true
+			};
+			Persist();
+			if (signal.CurrentCount == 0)
+			{
+				signal.Release();
+			}
+		}
+	}
+
 	protected override async Task ExecuteAsync(CancellationToken stoppingToken)
 	{
 		await Task.Yield();
@@ -139,6 +161,19 @@ internal sealed class StorageMigrationJob : BackgroundService
 				}
 				if ((!flag && (!(snapshot.State == "complete") || (object)snapshot.Release != null)) || snapshot.NextScan > DateTime.UtcNow)
 				{
+					continue;
+				}
+				if (queue.ProviderBlocked || StorageFiles.Service == null)
+				{
+					lock (sync)
+					{
+						state = state with
+						{
+							Message = "API no disponible: los archivos nuevos permanecen en SQL y se reintentará automáticamente",
+							NextScan = DateTime.UtcNow.AddMinutes(1.0)
+						};
+						Persist();
+					}
 					continue;
 				}
 				if (!(snapshot.Report?.NeedsRescan ?? false))
@@ -186,7 +221,8 @@ internal sealed class StorageMigrationJob : BackgroundService
 							state = state with
 							{
 								State = "running",
-								Message = "Preparando los archivos en la cola privada"
+								Message = "Preparando los archivos en la cola privada",
+								RescanRequested = false
 							};
 							Persist();
 						}
@@ -202,14 +238,15 @@ internal sealed class StorageMigrationJob : BackgroundService
 						});
 						lock (sync)
 						{
+							bool rescan = state.RescanRequested;
 							state = state with
 							{
 								Report = storageMigrationReport,
-								State = ((storageMigrationReport.Queued > 0 || storageMigrationReport.NeedsRescan) ? "waiting" : ((storageMigrationReport.Failed > 0) ? "partial" : "complete")),
-								Message = (storageMigrationReport.NeedsRescan ? "Cola llena: se continuará cuando se libere espacio" : ((storageMigrationReport.Queued > 0) ? "Cola preparada; esperando transferencias verificadas" : ((storageMigrationReport.Failed > 0) ? "Hay archivos que requieren revisión" : "Transferencias verificadas; comprobando liberación de SQL"))),
-								NextScan = (storageMigrationReport.NeedsRescan ? DateTime.UtcNow.AddMinutes(1.0) : default(DateTime)),
+								State = (rescan ? "queued" : ((storageMigrationReport.Queued > 0 || storageMigrationReport.NeedsRescan) ? "waiting" : ((storageMigrationReport.Failed > 0) ? "partial" : "complete"))),
+								Message = (rescan ? "Se detectaron más archivos en SQL; continuando traslado" : (storageMigrationReport.NeedsRescan ? "Cola llena: se continuará cuando se libere espacio" : ((storageMigrationReport.Queued > 0) ? "Cola preparada; esperando transferencias verificadas" : ((storageMigrationReport.Failed > 0) ? "Hay archivos que requieren revisión" : "Transferencias verificadas; comprobando liberación de SQL")))),
+								NextScan = (rescan ? DateTime.UtcNow.AddSeconds(5.0) : (storageMigrationReport.NeedsRescan ? DateTime.UtcNow.AddMinutes(1.0) : default(DateTime))),
 								StagedBytesAtPause = (storageMigrationReport.NeedsRescan ? queue.Status().StagedBytes : 0),
-								FinishedAt = ((storageMigrationReport.Queued == 0 && !storageMigrationReport.NeedsRescan) ? new DateTime?(DateTime.UtcNow) : ((DateTime?)null))
+								FinishedAt = ((!rescan && storageMigrationReport.Queued == 0 && !storageMigrationReport.NeedsRescan) ? new DateTime?(DateTime.UtcNow) : ((DateTime?)null))
 							};
 							Persist();
 						}

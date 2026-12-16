@@ -12,7 +12,8 @@ try{
  await Exec(master,$"IF DB_ID('{name}') IS NOT NULL THROW 50000,'Refusing existing database',1;CREATE DATABASE [{name}];");created=true;
  var connection=$"Server=localhost;Database={name};Integrated Security=True;User Id=qa;TrustServerCertificate=True;Connect Timeout=5";
  await using var c=new SqlConnection(connection);await c.OpenAsync();
- await Exec(c,"CREATE TABLE institutional_files(id bigint PRIMARY KEY,metadata nvarchar(max));");
+ await Exec(c,"CREATE TABLE institutional_files(id bigint PRIMARY KEY,metadata nvarchar(max),area varchar(30) NOT NULL DEFAULT 'communications',channel varchar(30) NOT NULL DEFAULT 'requirements',owner_id nvarchar(80) NOT NULL DEFAULT 'creator',department nvarchar(80) NOT NULL DEFAULT N'Tecnología');");
+ await Exec(c,"CREATE TABLE admin_users(id nvarchar(80) PRIMARY KEY,role varchar(40),support_team varchar(40),is_active bit);");
  var serverAssembly=Directory.GetFiles(AppContext.BaseDirectory,"RegistroAgencias.SqlServer.V*.dll").Single();
  var assembly=Assembly.LoadFrom(serverAssembly);
  var type=assembly.GetType("Database")!;
@@ -21,14 +22,14 @@ try{
  type.GetField("institutionalSchemaReady",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,true);
  var options=new JsonSerializerOptions(JsonSerializerDefaults.Web);
  object Object(string kind,object value)=>JsonSerializer.Deserialize(JsonSerializer.Serialize(value,options),assembly.GetType(kind)!,options)!;
- var actor=Object("DocumentActor",new{id="admin",role="Administrator",team="",name="Administrador QA",login="qa@example.invalid"});
+ var actor=Object("DocumentActor",new{id="admin",role="Administrator",team="",assignedDepartment="Administración",name="Administrador QA",login="qa@example.invalid"});
  async Task<string?> Deliver(long id,string? qr,Guid? asset=null,object? who=null){
   var input=Object("AdministrativeDeliveryInput",new{assetId=asset,receivedBy="Persona QA",sealQr=qr});
   return await (Task<string?>)type.GetMethod("DeliverAdministrativeRequest")!.Invoke(db,[id,who??actor,input,CancellationToken.None])!;
  }
- async Task Seed(long id,string state="approved",string assetType="OTRO",string formType="GENERAL"){
-  var data=new{area="communications",channel="requirements",status=state,department="Tecnología",recipientDepartment="Administración",ownerUserName="creator",verificationToken=new string('a',48),receivedUtc=DateTime.UtcNow,decisionUtc=DateTime.UtcNow,administrativeRequest=new{number=$"SOL-ADM-QA-{id}",assetType,targetType="AGENCIA",targetName="Agencia QA",formType}};
-  await using var cmd=new SqlCommand("INSERT institutional_files VALUES(@id,@json)",c);cmd.Parameters.AddWithValue("@id",id);cmd.Parameters.AddWithValue("@json",JsonSerializer.Serialize(data,options));await cmd.ExecuteNonQueryAsync();
+ async Task Seed(long id,string state="approved",string assetType="OTRO",string formType="GENERAL",object? formData=null,object? internet=null,DateTime? sentUtc=null){
+  var data=new{area="communications",channel="requirements",status=state,department="Tecnología",recipientDepartment="Administración",ownerUserName="creator",verificationToken=new string('a',48),receivedUtc=DateTime.UtcNow,decisionUtc=DateTime.UtcNow,sentUtc,administrativeRequest=new{number=$"SOL-ADM-QA-{id}",assetType,targetType="AGENCIA",targetName="Agencia QA",formType,formData,internet}};
+  await using var cmd=new SqlCommand("INSERT institutional_files(id,metadata) VALUES(@id,@json)",c);cmd.Parameters.AddWithValue("@id",id);cmd.Parameters.AddWithValue("@json",JsonSerializer.Serialize(data,options));await cmd.ExecuteNonQueryAsync();
  }
  async Task<JsonDocument> Read(long id){await using var cmd=new SqlCommand("SELECT metadata FROM institutional_files WHERE id=@id",c);cmd.Parameters.AddWithValue("@id",id);return JsonDocument.Parse((string)(await cmd.ExecuteScalarAsync())!);}
  var qr="https://example.invalid/api/institutional-documents/verify/"+new string('a',48);
@@ -60,6 +61,52 @@ try{
  await Seed(6);var sandra=Object("DocumentActor",new{id="sandra",role="Administrative",team="",name="Sandra",login="sandra.ramirez"});
  Check(await Deliver(6,qr,who:sandra) is not null,"Existing administrative form restrictions preserved");
  await Seed(7,"pending");Check(await Deliver(7,"SOL-ADM-QA-7",who:gledys) is not null,"Main form QR cannot bypass authorization");
+ await Exec(c,"INSERT administrative_assets(id,kind,label,identifier,status,created_utc,updated_utc) VALUES(NEWID(),'MODEM','QR QA','SAVED-SERIAL-QA','DISPONIBLE',SYSUTCDATETIME(),SYSUTCDATETIME())");
+ await Seed(8,assetType:"MODEM",formType:"MODEM",formData:new{imei=" SAVED-SERIAL-QA "});
+ Check(await Deliver(8,new string('b',48),who:gledys) is not null,"Wrong QR cannot assign an asset from the document");
+ Check(await Deliver(8,qr,who:gledys) is null,"Valid QR assigns saved modem without asset selection");
+ Check((await Read(8)).RootElement.GetProperty("administrativeDelivery").GetProperty("assetIdentifier").GetString()=="SAVED-SERIAL-QA","The assigned serial is written into the delivery");
+ await Seed(9,assetType:"MODEM",formType:"MODEM",formData:new{imei="SAVED-SERIAL-QA"});
+ Check(await Deliver(9,qr,who:gledys) is not null,"An asset assigned to one request cannot be moved to another by QR");
+ await Seed(10,assetType:"MODEM",formType:"MODEM");
+ Check(await Deliver(10,qr,who:gledys) is null,"Legacy modem form without saved asset registers custody");
+ Check(!(await Read(10)).RootElement.GetProperty("administrativeDelivery").TryGetProperty("assetId",out var legacyAsset)||legacyAsset.ValueKind==JsonValueKind.Null,"Legacy form never assigns arbitrary stock");
+ await Exec(c,"INSERT administrative_assets(id,kind,label,identifier,status,holder_name,request_id,created_utc,updated_utc) VALUES(NEWID(),'FLOTA','QR QA','LINKED-FLEET-QA','ASIGNADO','Agencia QA',11,SYSUTCDATETIME(),SYSUTCDATETIME())");
+ await Seed(11,assetType:"FLOTA",formType:"FLEET");
+ Check(await Deliver(11,qr,who:gledys) is null,"Fleet QR applies existing inventory link without reassigning custody");
+ Check((await Read(11)).RootElement.GetProperty("administrativeDelivery").GetProperty("assetIdentifier").GetString()=="LINKED-FLEET-QA","Linked fleet identifier retained");
+ var internet=new{itemKind="EQUIPO",modemQuantity=2};
+ await Seed(13,assetType:"INTERNET",formType:"INTERNET",internet:internet);
+ await Seed(14,assetType:"INTERNET",formType:"INTERNET",internet:internet);
+ await Exec(c,"INSERT administrative_assets(id,kind,label,identifier,status,request_id,created_utc,updated_utc) VALUES(NEWID(),'MODEM','QA','INTERNET-A','DISPONIBLE',14,SYSUTCDATETIME(),SYSUTCDATETIME()),(NEWID(),'MODEM','QA','INTERNET-B','DISPONIBLE',14,SYSUTCDATETIME(),SYSUTCDATETIME()),(NEWID(),'MODEM','QA','INTERNET-C','DISPONIBLE',NULL,SYSUTCDATETIME(),SYSUTCDATETIME())");
+ Check(await Deliver(13,qr) is null,"Internet delivery accepts the QR without manual modem selection");
+ Check(await Deliver(14,qr) is null,"Internet delivery records both linked modems");
+ Check((await Read(14)).RootElement.GetProperty("administrativeDelivery").GetProperty("assetIdentifiers").GetArrayLength()==2,"Both linked serials retained");
+ await using(var cmd=new SqlCommand("SELECT COUNT(*) FROM administrative_assets WHERE identifier='INTERNET-C' AND status='DISPONIBLE' AND request_id IS NULL",c))Check((int)(await cmd.ExecuteScalarAsync())! ==1,"Internet delivery leaves unrelated stock available");
+ await Seed(15,formType:"CONTRACT_REQUEST",sentUtc:DateTime.UtcNow);
+ await Seed(16,formType:"CONTRACT_RENEWAL",sentUtc:DateTime.UtcNow.AddDays(-2));
+ var administrator=Object("DocumentActor",new{id="observer",role="Administrator",team="",name="Observador",login="observer@example.invalid"});
+ var listTask=(Task)type.GetMethod("InstitutionalListFiltered")!.Invoke(db,[administrator,"communications","requirements",CancellationToken.None,false,true,false,true,"",true,DateTimeOffset.UtcNow.AddDays(-1)])!;
+ await listTask;
+ var rows=(System.Collections.IList)listTask.GetType().GetProperty("Result")!.GetValue(listTask)!;
+ Check(rows.Count==1&&(long)rows[0]!.GetType().GetProperty("Id")!.GetValue(rows[0])! ==15L,"Administrator can read recent contracts and the notification window excludes old forms");
+ var profiles=assembly.GetType("AdministrativeProfiles")!;
+ var chequeWorkflow=assembly.GetType("LaborBenefitsWorkflow")!;
+ await Seed(12,state:"received",assetType:"FLOTA",formType:"FLEET");
+ foreach(var (login,allowed) in new[]{("emma.mendoza",false),("derihan.alisha",false),("gledys.tejeda",true)}){
+  var who=Object("DocumentActor",new{id=login,role="Administrative",team="",name=login,login=login+"@grupotejeda.local"});
+  var fleet=Object("AdministrativeRequestInfo",new{number="QA",formType="FLEET",assetType="FLOTA",targetType="EMPLEADO",targetName="Empleado QA"});
+  Check((bool)profiles.GetMethod("CanAuthorize")!.Invoke(null,[who,fleet])! == allowed,login+" fleet authorization");
+  Check((bool)chequeWorkflow.GetMethod("CanParticipate")!.Invoke(null,[who])! == allowed,login+" cheque workflow access");
+  var action=Object("InstitutionalAction",new{note="Autorización de prueba"});
+  var result=await (Task<string?>)type.GetMethod("InstitutionalChange")!.Invoke(db,[12L,who,"approve",action,CancellationToken.None])!;
+  Check((result is null)==allowed,login+" fleet authorization enforced on document action");
+  Check((await Read(12)).RootElement.GetProperty("status").GetString()==(allowed?"approved":"received"),login+" document status after attempted authorization");
+  foreach(var (form,expected) in new[]{("SIM",login!="gledys.tejeda"),("MARBETE",login!="gledys.tejeda"),("PAYMENT",login!="derihan.alisha")}){
+   var restricted=Object("AdministrativeRequestInfo",new{number="QA",formType=form,assetType="OTRO",targetType="EMPLEADO",targetName="Empleado QA"});
+   Check((bool)profiles.GetMethod("CanRead")!.Invoke(null,[who,restricted])! == expected,login+" direct access to "+form);
+  }
+ }
  long next=20;
  foreach(var (login,form) in new[]{("gledys.tejeda","GENERAL"),("emma.mendoza","SIM"),("derihan.alisha","DEVICE"),("whilmaly.sulay","GENERAL"),("emely.figueroa","CONTRACT_REQUEST"),("diana.ventura","CONTRACT_REQUEST")}){
   var who=Object("DocumentActor",new{id=login,role="Administrative",team="",name=login,login});

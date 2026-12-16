@@ -1,10 +1,12 @@
 import { apiFetch as fetch } from './api-fetch';
 // Never retry a resolution automatically: a timed-out write may have committed.
-export async function submitTicketResolution(id:string,form:FormData,fetcher:typeof fetch=fetch,timeoutMs=90000){
+type ResolutionRequest = { owner?: string; fetcher?: typeof fetch; timeoutMs?: number };
+
+export async function submitTicketResolution(id:string,form:FormData,{owner,fetcher=fetch,timeoutMs=90000}:ResolutionRequest={}){
  const controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),timeoutMs);
  try{
-  const response=await fetcher(`/api/tickets/${encodeURIComponent(id)}/resolve`,{method:'POST',body:form,credentials:'same-origin',signal:controller.signal});
+  const response=await fetcher(`/api/tickets/${encodeURIComponent(id)}/resolve`,{method:'POST',body:form,credentials:'same-origin',signal:controller.signal,headers:owner?{'X-Ticket-Owner':owner}:undefined});
   const data=await response.json().catch(()=>null) as {ok?:boolean;error?:string;message?:string}|null;
   if(!response.ok||data?.ok!==true){
    const message=data?.error||data?.message||(response.status===401?'Tu sesión venció. Inicia sesión nuevamente.':response.status===413?'Las fotografías superan el tamaño que admite el servidor. Reduce su tamaño.':`No se confirmó la resolución (HTTP ${response.status}). Actualiza los tickets antes de volver a guardar.`);

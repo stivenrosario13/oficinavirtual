@@ -118,11 +118,11 @@ internal static class DepartmentAccounts
 		{
 			return true;
 		}
-		if (Enumerable.Contains(new string[7] { "/api/admin/login", "/api/admin/logout", "/api/admin/session", "/api/admin/session/restore", "/api/license/status", "/api/version", "/api/health" }, path))
+		if (Enumerable.Contains(new[] { "/api/admin/login", "/api/admin/logout", "/api/admin/session", "/api/admin/session/restore", "/api/admin/presence", "/api/operational-errors", "/api/license/status", "/api/version", "/api/health" }, path))
 		{
 			return true;
 		}
-		if (method == "GET" && Enumerable.Contains(new string[5] { "/api/department-support", "/api/department-audit", "/api/manager-team-members", "/api/support/catalog", "/api/live/stream" }, path))
+		if (method == "GET" && Enumerable.Contains(new[] { "/api/department-support", "/api/department-audit", "/api/department-audit/daily-access", "/api/manager-team-members", "/api/support/catalog", "/api/live/stream" }, path))
 		{
 			return true;
 		}

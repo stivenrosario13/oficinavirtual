@@ -1,3 +1,4 @@
+import EvidenceAtlasMap from "./EvidenceAtlasMap";
 import { apiFetch as fetch } from "@/lib/api-fetch";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -16,7 +17,6 @@ import {
   LifeBuoy,
   LoaderCircle,
   Layers3,
-  Map,
   MapPin,
   Maximize2,
   Navigation,
@@ -1538,7 +1538,7 @@ export default function AdminPanel({
             `Login auditor: ${audit.submittedByLogin ? usernameValue(audit.submittedByLogin) : "No registrado en auditorías anteriores"}`,
             `Dirección: ${audit.direccion || "Sin dirección"}`,
             `Sector / Municipio / Provincia: ${audit.sector || "-"} / ${audit.municipio} / ${audit.provincia}`,
-            `Coordenadas: ${audit.latitude.toFixed(6)}, ${audit.longitude.toFixed(6)} | Precisión: ±${Math.round(audit.accuracy)} m`,
+            audit.accuracy > 0 ? `Coordenadas: ${audit.latitude.toFixed(6)}, ${audit.longitude.toFixed(6)} | Precisión: ±${Math.round(audit.accuracy)} m` : "Ubicación sin GPS",
             `Fecha: ${deviceDate(audit.submittedAt).toLocaleString("es-DO")}`,
           ];
           let y = 51;
@@ -1640,7 +1640,7 @@ export default function AdminPanel({
             pdf.setFont("helvetica", "normal");
             pdf.setFontSize(8);
             pdf.text(
-              `${photo.latitude.toFixed(6)}, ${photo.longitude.toFixed(6)} | Precisión: ±${Math.round(photo.accuracy)} m | ${deviceDate(photo.capturedAt).toLocaleString("es-DO")}`,
+              `${photo.accuracy > 0 ? `${photo.latitude.toFixed(6)}, ${photo.longitude.toFixed(6)} | Precisión: ±${Math.round(photo.accuracy)} m` : "Sin GPS"} | ${deviceDate(photo.capturedAt).toLocaleString("es-DO")}`,
               105,
               y + photoHeight + 10,
               { align: "center" },
@@ -1693,11 +1693,7 @@ export default function AdminPanel({
     (Math.min(agencyPage, agencyPages) - 1) * agenciesPerPage,
     Math.min(agencyPage, agencyPages) * agenciesPerPage,
   );
-  const latest = stats.audits[0];
-  const mapUrl = latest
-    ? `https://www.openstreetmap.org/export/embed.html?bbox=${latest.longitude - 0.12}%2C${latest.latitude - 0.08}%2C${latest.longitude + 0.12}%2C${latest.latitude + 0.08}&layer=mapnik&marker=${latest.latitude}%2C${latest.longitude}`
-    : "";
-
+  const latest = stats.audits.find(audit => audit.accuracy > 0);
   return (
     usersOnly ? <UsersPermissionsWorkspace session={session} onClose={onCloseUsers}/> : <div className="atlas-admin">
       <header className="atlas-admin-hero">
@@ -1803,32 +1799,7 @@ export default function AdminPanel({
       </div>
 
       <section className="admin-atlas-overview">
-        <div className="admin-map-panel">
-          <div className="admin-map-title">
-            <span>
-              <Map /> Atlas de evidencias
-            </span>
-            <small>Último levantamiento registrado</small>
-          </div>
-          {latest ? (
-            <iframe title="Mapa administrativo" src={mapUrl} loading="lazy" />
-          ) : (
-            <div className="admin-map-empty">
-              <MapPin /> Sin auditorías todavía
-            </div>
-          )}
-          <div className="admin-map-caption">
-            <MapPin />
-            <div>
-              <strong>{latest?.terminal || "Esperando evidencia"}</strong>
-              <small>
-                {latest
-                  ? `${latest.latitude.toFixed(5)}, ${latest.longitude.toFixed(5)} · ±${Math.round(latest.accuracy)} m`
-                  : "La primera ubicación aparecerá aquí"}
-              </small>
-            </div>
-          </div>
-        </div>
+        <EvidenceAtlasMap latest={latest} />
         <div className="admin-readiness">
           <div>
             <span>
@@ -2612,7 +2583,7 @@ export default function AdminPanel({
                       <div className="new-role-options">
                         {accessProfiles.map(([profile,title])=><button type="button" key={profile} className={newUserAccessProfile===profile?'active':''} onClick={()=>{
                           const preset=userAccessProfile(profile,newUserDepartment);
-                          setNewUserAccessProfile(profile);setNewUser({...newUser,...preset,role:preset.role as AdminUser['role'],supportTeam:preset.supportTeam as TechnologyTeam|UserDepartment|null,groups:profile==='SUPERVISOR'?newUser.groups:[]});
+                          setNewUserAccessProfile(profile);setNewUser({...newUser,...preset,role:preset.role as AdminUser['role'],supportTeam:preset.supportTeam as TechnologyTeam|UserDepartment|null,groups:newUser.groups});
                         }}><ShieldCheck/><span><strong>{title}</strong><small>{profile==='ADMINISTRATOR'?'Acceso global del administrador principal':profile==='SUPPORT'?'Acceso inicial al departamento, sin gerencia ni permisos globales':profile==='ADMINISTRATIVE'?'Mismas funciones administrativas dentro del departamento seleccionado':'Aplicar permisos de este perfil'}</small></span></button>)}
                       </div>
                       {(newUserAccessProfile === "DEPARTMENT_MANAGER" || newUserAccessProfile === "SUPPORT" ||
@@ -2631,7 +2602,7 @@ export default function AdminPanel({
                                 ...newUser,
                                 role: preset.role as AdminUser['role'],
                                 supportTeam:preset.supportTeam as TechnologyTeam | UserDepartment | null,
-                                groups: [],
+                                groups: newUser.groups,
                                 permissions:preset.permissions,
                               });
                             }}
@@ -2697,8 +2668,7 @@ export default function AdminPanel({
                         ))}
                       </div>
                     </section>
-                    {newUser.role === "GROUP_ADMIN" && (
-                      <section className="new-user-groups">
+                    <section className="new-user-groups">
                         <span>Grupos asignados</span>
                         <small>
                           Toca cada grupo para marcarlo o desmarcarlo.
@@ -2712,7 +2682,6 @@ export default function AdminPanel({
                         />
                         <em>{newUser.groups.length} grupos seleccionados</em>
                       </section>
-                    )}
                     <footer className="new-user-footer">
                       <div>
                         <ShieldCheck />
@@ -2970,7 +2939,7 @@ export default function AdminPanel({
                       if(profile==='ADMINISTRATOR'&&!window.confirm('¿Asignar acceso global de administrador principal a esta cuenta?'))return;
                       const department=(userDepartments.some(([code])=>code===assignedUserDepartment(user))?assignedUserDepartment(user):'GENERAL_SERVICES') as UserDepartment;
                       const preset=userAccessProfile(profile,department);
-                      setUsers(current=>current.map(item=>item.id===user.id?{...item,...preset,role:preset.role as AdminUser['role'],supportTeam:preset.supportTeam as TechnologyTeam|UserDepartment|null,groups:profile==='SUPERVISOR'?item.groups:[]}:item));
+                      setUsers(current=>current.map(item=>item.id===user.id?{...item,...preset,role:preset.role as AdminUser['role'],supportTeam:preset.supportTeam as TechnologyTeam|UserDepartment|null,groups:item.groups}:item));
                     }}>{title}</button>)}</div></div>
                     {user.role!=="ADMINISTRATOR"&&<label>Departamento asignado<select value={assignedUserDepartment(user)} onChange={event=>{const department=event.target.value as UserDepartment;const assignment=departmentAssignment(department);setUsers(current=>current.map(item=>item.id===user.id?{...item,role:assignment.role as AdminUser['role'],supportTeam:assignment.supportTeam as TechnologyTeam | UserDepartment | null,permissions:item.permissions.canManageDepartment?{...item.permissions,...accessProfilePermissions('DEPARTMENT_MANAGER',department)}:item.permissions}:item));}}><option value="" disabled>Seleccionar departamento</option>{userDepartments.map(([code,name])=><option key={code} value={code}>{name}</option>)}</select><small>Un departamento por usuario. La gerencia consulta únicamente su área.</small></label>}
                     <header>
@@ -3147,7 +3116,7 @@ export default function AdminPanel({
                   {selectedUserId===user.id&&userDetailSection==="groups"&&(
                     <section className="user-group-selector">
                       <strong>Grupos que puede ver</strong>
-                      {user.role === "GROUP_ADMIN" ? <GroupChecklist
+                      <GroupChecklist
                         groups={groupCatalog}
                         selected={user.groups}
                         onChange={(groups) =>
@@ -3157,7 +3126,7 @@ export default function AdminPanel({
                             ),
                           )
                         }
-                      />:<div className="user-group-scope-note"><Layers3/><strong>Acceso definido por departamento</strong><small>Esta cuenta ve los procesos de {adminUserRoleLabel(user.role)}. La selección manual de grupos está reservada para los supervisores.</small></div>}
+                      />
                       <small>
                         {user.groups.length} grupos asignados · toca una casilla
                         para cambiarla
@@ -3303,7 +3272,7 @@ function AuditViewer({
         <article>
           <Navigation />
           <div>
-            <small>Dirección GPS</small>
+            <small>{audit.accuracy > 0 ? "Dirección GPS" : "Dirección registrada"}</small>
             <strong>{audit.direccion || audit.municipio}</strong>
             <span>
               {[audit.sector, audit.municipio, audit.provincia]
@@ -3312,7 +3281,7 @@ function AuditViewer({
             </span>
           </div>
         </article>
-        <article>
+        {audit.accuracy > 0 && <article>
           <MapPin />
           <div>
             <small>Coordenada verificada</small>
@@ -3327,7 +3296,7 @@ function AuditViewer({
               Abrir punto exacto · ±{Math.round(audit.accuracy)} m
             </a>
           </div>
-        </article>
+        </article>}
         <article className="audit-submission-card">
           <Clock3 />
           <div>
@@ -3341,7 +3310,7 @@ function AuditViewer({
         <div className="audit-detail-title">
           <Camera />
           <div>
-            <strong>Fotografías georreferenciadas</strong>
+            <strong>{audit.accuracy > 0 ? "Fotografías georreferenciadas" : "Evidencias fotográficas"}</strong>
             <span>{audit.photos?.length || 0} evidencias vinculadas</span>
           </div>
         </div>
@@ -3371,10 +3340,9 @@ function AuditViewer({
                   {photoLabels[photo.photoType] ||
                     `Evidencia ${photo.photoType}`}
                 </strong>
-                <span>
-                  {photo.latitude.toFixed(6)}, {photo.longitude.toFixed(6)} · ±
-                  {Math.round(photo.accuracy)} m
-                </span>
+                {photo.accuracy > 0 && <span>
+                  {photo.latitude.toFixed(6)}, {photo.longitude.toFixed(6)} · ±{Math.round(photo.accuracy)} m
+                </span>}
                 <small>
                   {deviceDate(photo.capturedAt).toLocaleString("es-DO")}
                 </small>

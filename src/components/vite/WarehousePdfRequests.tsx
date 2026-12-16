@@ -1,5 +1,6 @@
 import { apiFetch as fetch } from "@/lib/api-fetch";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {boardSnapshot, loadBoard, readBoard, warehouseBoardUrl} from '@/lib/request-board-cache';
 import { isWarehouseRequest } from "@/lib/warehouse-live-queue";
 import { administrativeDepartmentName } from "@/lib/administrative-requests";
 import {requestDepartmentChoices} from '@/lib/warehouse-request-departments';
@@ -93,14 +94,20 @@ export default function WarehousePdfRequests({
     warehouseAccess ??
     (session.role === "Warehouse" || session.supportTeam === "WAREHOUSE" ||
       (session.role === "Administrator" && !department));
-  const [items, setItems] = useState<PdfRequest[]>([]),
+  const departmentName = administrativeDepartmentName(department);
+  const vittini=session.role==='Technology'&&session.supportTeam==='TECHNICAL_FAILURE'&&(session.email||'').split('@')[0].toLowerCase()==='rosmarlin.vittini';
+  // Almacén precarga una sola bandeja completa al iniciar sesión. Las carpetas por
+  // departamento se filtran en memoria para no repetir una consulta al abrir cada área.
+  const listUrl = warehouseBoardUrl + (!warehouse && requesterOnly ? 'mine' : 'all') +
+    (!warehouse && departmentName && !vittini ? '&department=' + encodeURIComponent(departmentName) : '');
+  const snapshot = boardSnapshot<PdfRequest>(session.id, listUrl);
+  const [items, setItems] = useState<PdfRequest[]>(() => snapshot?.filter(isWarehouseRequest) ?? []),
     [detail, setDetail] = useState<DocumentDetail | null>(null),
-    [loading, setLoading] = useState(true),
+    [loading, setLoading] = useState(!snapshot),
     [error, setError] = useState("");
   const [traceCode, setTraceCode] = useState<string | null>(null);
   const [editOnOpen,setEditOnOpen]=useState<number|null>(null);
   const departments=useMemo(()=>requestDepartmentChoices(items),[items]);
-  const vittini=session.role==='Technology'&&session.supportTeam==='TECHNICAL_FAILURE'&&(session.email||'').split('@')[0].toLowerCase()==='rosmarlin.vittini';
   const [loanMode,setLoanMode]=useState(false),[loanComposer,setLoanComposer]=useState(false);
   const [composerOpen,setComposerOpen]=useState(false);
   const requestDepartment=warehouse?'WAREHOUSE':department;
@@ -108,32 +115,23 @@ export default function WarehousePdfRequests({
     [departmentFilter, setDepartmentFilter] = useState(""),
     [status, setStatus] = useState(warehouse ? "all" : "pending"),
     [view, setView] = useState<"list" | "cards">("cards");
-  const departmentName = administrativeDepartmentName(department);
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadVersion = useRef(0);
+  const load = useCallback(async (reuse = false) => {
+    const version = ++loadVersion.current;
+    setLoading(!boardSnapshot(session.id, listUrl));
     try {
-      const baseUrl = warehouse
-        ? "/api/institutional-documents?area=communications&channel=requirements&view=all"
-        : `/api/institutional-documents?area=communications&channel=requirements&view=${requesterOnly?'mine':'all'}`;
-      const url = departmentName&&!vittini
-        ? `${baseUrl}&department=${encodeURIComponent(departmentName)}`
-        : baseUrl;
-      const response = await fetch(url, {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!response.ok)
-        throw new Error("No se pudieron cargar las solicitudes de equipo.");
-      setItems((await response.json() as PdfRequest[]).filter(isWarehouseRequest));
+      const rows = await loadBoard<PdfRequest>(session.id, listUrl, () => readBoard(listUrl, fetch), reuse);
+      if (loadVersion.current !== version) return;
+      setItems(rows.filter(isWarehouseRequest));
       setError("");
     } catch (reason) {
-      setError((reason as Error).message);
+      if (loadVersion.current === version) setError((reason as Error).message);
     } finally {
-      setLoading(false);
+      if (loadVersion.current === version) setLoading(false);
     }
-  }, [departmentName, warehouse, requesterOnly,vittini]);
+  }, [session.id, listUrl]);
   useEffect(() => {
-    void load();
+    void load(true);
     const refresh = () => void load();
     window.addEventListener("support-live-refresh", refresh);
     return () => window.removeEventListener("support-live-refresh", refresh);
@@ -200,7 +198,10 @@ export default function WarehousePdfRequests({
   async function refreshDetail(updated?: DocumentDetail) {
     if (!detail) return;
     if (updated) {
+      ++loadVersion.current;
+      setLoading(false);
       setDetail(updated);
+      setItems(rows => rows.map(row => row.id === updated.id ? { ...row, ...updated } : row));
       return;
     }
     const response = await fetch(`/api/institutional-documents/${detail.id}?v=${Date.now()}`, {
@@ -535,7 +536,6 @@ export default function WarehousePdfRequests({
                       <WarehouseRequestPickupButton
                         item={item}
                         onCompleted={async (updated) => {
-                          await load();
                           setDetail(updated);
                         }}
                       />

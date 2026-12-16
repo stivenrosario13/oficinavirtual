@@ -1,0 +1,113 @@
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+Set-Location -LiteralPath $root
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$sourcePath = (Get-ChildItem (Join-Path $root 'outputs') -Filter 'V577_DISENO_V575_BOTON_GRUPOS_V574_*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+if (!$sourcePath) { throw 'No se encontro el paquete V577 base.' }
+$stamp = Get-Date -Format 'yyyyMMddHHmmss'
+$oldRelease = 'V577-DISENO-V575-BOTON-GRUPOS-V574-20261123'
+$release = 'V578-DISENO-V575-GRUPOS-FORZADO-20261123'
+$destination = Join-Path $root "outputs/V578_DISENO_V575_GRUPOS_FORZADO_$stamp.zip"
+
+function Read-TextEntry($entry) {
+    $reader = [IO.StreamReader]::new($entry.Open())
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+function Write-TextEntry($archive, [string]$name, [string]$content) {
+    $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+    $writer = [IO.StreamWriter]::new($entry.Open(), [Text.UTF8Encoding]::new($false))
+    try { $writer.Write($content) } finally { $writer.Dispose() }
+}
+
+$instructions = @'
+ACTUALIZACION V578 - DISENO V575 CON GRUPOS ASIGNADOS
+
+- Conserva exactamente el diseno visual de V575.
+- Muestra arriba: Cuenta y perfil | Permisos | Grupos asignados (0).
+- Disponible para todos los departamentos y todos los perfiles.
+- No incluye el bloque inferior duplicado.
+- Usa nombres de modulos nuevos y limpia la cache de la version anterior.
+- No modifica backend, configuracion, base de datos ni archivos subidos.
+
+Extrae el ZIP sobre la publicacion y confirma los reemplazos. Cierra por
+completo Oficina Virtual y abre:
+https://realagencias.runasp.net/?_release=V578-DISENO-V575-GRUPOS-FORZADO-20261123
+'@
+
+$source = [IO.Compression.ZipFile]::OpenRead($sourcePath)
+$target = [IO.Compression.ZipFile]::Open($destination, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($entry in $source.Entries) {
+        $name = $entry.FullName
+        if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+        if ($name -match '(^|/)(web\.config|appsettings[^/]*|\.env[^/]*|app_offline\.htm)$|(^|/)(Data|App_Data|uploads|logs)/|\.(dll|exe)$') { throw "Archivo no permitido: $name" }
+        if ($name -match '(^|/)LEEME_ACTUALIZAR_V\d+\.txt$') { continue }
+        if ($name -match '/assets/(index|AdminPanel|UsersPermissionsWorkspace)-V577\.js$') { continue }
+
+        if ($name -match '/index\.html$') {
+            $content = (Read-TextEntry $entry).Replace($oldRelease, $release).Replace('/assets/index-V577.js', '/assets/index-V578-FORZADO.js')
+            Write-TextEntry $target $name $content
+            continue
+        }
+        if ($name -match '/release-guard\.js$' -or $name -match '/version-web\.json$') {
+            Write-TextEntry $target $name ((Read-TextEntry $entry).Replace($oldRelease, $release))
+            continue
+        }
+
+        $copy = $target.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+        $input = $entry.Open(); $output = $copy.Open()
+        try { $input.CopyTo($output) } finally { $output.Dispose(); $input.Dispose() }
+    }
+
+    foreach ($prefix in @('wwwroot/', 'wwwroot/wwwroot/')) {
+        $main = Read-TextEntry ($source.GetEntry($prefix + 'assets/index-V577.js'))
+        $main = $main.Replace('./AdminPanel-V577.js', './AdminPanel-V578-FORZADO.js')
+        $main = $main.Replace('./UsersPermissionsWorkspace-V577.js', './UsersPermissionsWorkspace-V578-FORZADO.js')
+        Write-TextEntry $target ($prefix + 'assets/index-V578-FORZADO.js') $main
+
+        $admin = Read-TextEntry ($source.GetEntry($prefix + 'assets/AdminPanel-V577.js'))
+        $admin = $admin.Replace('./UsersPermissionsWorkspace-V577.js', './UsersPermissionsWorkspace-V578-FORZADO.js')
+        Write-TextEntry $target ($prefix + 'assets/AdminPanel-V578-FORZADO.js') $admin
+
+        $workspace = Read-TextEntry ($source.GetEntry($prefix + 'assets/UsersPermissionsWorkspace-V577.js'))
+        Write-TextEntry $target ($prefix + 'assets/UsersPermissionsWorkspace-V578-FORZADO.js') $workspace
+        Write-TextEntry $target ($prefix + 'LEEME_ACTUALIZAR_V578.txt') $instructions
+    }
+    Write-TextEntry $target 'LEEME_ACTUALIZAR_V578.txt' $instructions
+} finally { $target.Dispose(); $source.Dispose() }
+
+$archive = [IO.Compression.ZipFile]::OpenRead($destination)
+try {
+    $names = @($archive.Entries.FullName)
+    if (($names | Select-Object -Unique).Count -ne $names.Count) { throw 'El ZIP contiene entradas duplicadas.' }
+    if ($names -match '(^|/)(web\.config|appsettings[^/]*|\.env[^/]*|app_offline\.htm)$|(^|/)(Data|App_Data|uploads|logs)/|\.(dll|exe)$') { throw 'El ZIP contiene backend, configuracion o datos.' }
+    foreach ($prefix in @('wwwroot/', 'wwwroot/wwwroot/')) {
+        foreach ($file in @('index.html', 'assets/index-V578-FORZADO.js', 'assets/AdminPanel-V578-FORZADO.js', 'assets/UsersPermissionsWorkspace-V578-FORZADO.js')) {
+            if (!$archive.GetEntry($prefix + $file)) { throw "Falta $prefix$file" }
+        }
+        $html = Read-TextEntry ($archive.GetEntry($prefix + 'index.html'))
+        $main = Read-TextEntry ($archive.GetEntry($prefix + 'assets/index-V578-FORZADO.js'))
+        $admin = Read-TextEntry ($archive.GetEntry($prefix + 'assets/AdminPanel-V578-FORZADO.js'))
+        $workspace = Read-TextEntry ($archive.GetEntry($prefix + 'assets/UsersPermissionsWorkspace-V578-FORZADO.js'))
+        if (!$html.Contains($release) -or !$html.Contains('/assets/index-V578-FORZADO.js?v=' + $release)) { throw "HTML incorrecto en $prefix" }
+        if (!$main.Contains('import("./AdminPanel-V578-FORZADO.js') -or !$main.Contains('import("./UsersPermissionsWorkspace-V578-FORZADO.js')) { throw "Ruta principal V578 incompleta en $prefix" }
+        if (!$admin.Contains('from"./UsersPermissionsWorkspace-V578-FORZADO.js"')) { throw "Ruta administrativa V578 incompleta en $prefix" }
+        if (!$workspace.Contains('["identity","permissions","groups"]')) { throw "Falta la tercera pestana en $prefix" }
+        if (!$workspace.Contains('Grupos asignados (${n.groups.length})')) { throw "Falta el contador de grupos en $prefix" }
+        if ($workspace.Contains('access-identity-groups') -or $workspace.Contains('Seleccionar grupos (')) { throw "Existe el bloque inferior duplicado en $prefix" }
+    }
+} finally { $archive.Dispose() }
+
+[pscustomobject]@{
+    Zip = $destination
+    Bytes = (Get-Item -LiteralPath $destination).Length
+    Entries = $names.Count
+    SHA256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+    Release = $release
+    V575Design = $true
+    GroupsForEveryDepartmentAndProfile = $true
+    DuplicateBottomBlock = $false
+    UniqueModuleNames = $true
+} | ConvertTo-Json -Depth 3

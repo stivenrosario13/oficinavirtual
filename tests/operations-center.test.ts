@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   activeTicketsByDepartment,
   buildTicketAuditEvents,
+  queueUserTicketCounts,
   sortTicketsByPriority,
   turnCode,
   type OperationsTicket,
@@ -28,6 +29,21 @@ const ticket = (overrides: Partial<OperationsTicket> = {}): OperationsTicket => 
 });
 
 describe("centro de operaciones", () => {
+  it("usa las cuentas para separar los tickets de usuarios con el mismo nombre", () => {
+    const members = [
+      { id: "joel-a", displayName: "Joel Vizcaíno", email: "joel.a@empresa.local" },
+      { id: "joel-b", displayName: "Joel Vizcaíno", email: "joel.b@empresa.local" },
+    ];
+    const counts = queueUserTicketCounts(members, [
+      ticket({ createdByUsername: "joel.a", assignedTechnicianId: "joel-b", assignedTechnicianName: "Joel Vizcaíno" }),
+      ticket({ status: "CLOSED", resolvedByName: "joel.b@empresa.local" }),
+      ticket({ status: "RESOLVED", resolvedByName: "Joel Vizcaíno" }),
+      ticket({ status: "OPEN", assignedTechnicianId: "another-account", assignedTechnicianName: "Joel Vizcaíno" }),
+    ]);
+    expect(counts.get("joel-a")).toEqual({ active: 0, created: 1, resolved: 0 });
+    expect(counts.get("joel-b")).toEqual({ active: 1, created: 0, resolved: 1 });
+  });
+
   it("ordena la cola FIFO de cada departamento y excluye los finalizados", () => {
     const queues = activeTicketsByDepartment([
       ticket({ id: "later", ticketNumber: 2, createdAt: "2026-08-31T12:10:00Z" }),

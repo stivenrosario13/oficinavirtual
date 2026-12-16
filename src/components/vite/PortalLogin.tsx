@@ -17,7 +17,7 @@ export default function PortalLogin({ onSuccess }: { onSuccess: (session: Portal
   const [recoveryNotice,setRecoveryNotice]=useState('');
 
   async function submit(event: React.FormEvent) {
-    event.preventDefault(); setLoading(true); setError("");
+    event.preventDefault(); if(loading)return; setLoading(true); setError("");
     try {
       const requestOptions: RequestInit = {
         method: "POST",
@@ -63,7 +63,7 @@ export default function PortalLogin({ onSuccess }: { onSuccess: (session: Portal
         <form onSubmit={submit}>
           <div className="portal-login-field"><label htmlFor="portal-username">Usuario corporativo</label><div><UserRound/><input id="portal-username" name="username" type="text" value={email} onChange={event => setEmail(event.target.value.replace(/\s/g, "").toLowerCase())} required autoComplete="username" spellCheck={false} placeholder="nombre.apellido" /></div></div>
           <div className="portal-login-field"><label htmlFor="portal-password">Contraseña</label><div className="login-password-field"><KeyRound/><input id="portal-password" name="password" type={showPassword ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} required autoComplete="current-password" placeholder="Escribe tu contraseña" /><button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}>{showPassword ? <EyeOff/> : <Eye/>}</button></div></div>
-          {error && <div className="alert portal-login-error"><ShieldCheck/><span><strong>No fue posible iniciar sesión</strong><small>{error}</small><em>Si es tu primer acceso, prueba la contraseña temporal 123456.</em></span></div>}
+          {error && <div className="alert portal-login-error" role="alert"><ShieldCheck/><span><strong>No fue posible iniciar sesión</strong><small>{error}</small><em>Si es tu primer acceso, usa la contraseña temporal que te asignaron.</em></span></div>}
           <button className="primary" disabled={loading}>{loading ? <LoaderCircle className="spin"/> : <ShieldCheck/>}{loading ? "Verificando acceso..." : "Entrar al sistema"}<ArrowRight/></button>
         </form>
         <button type="button" className="portal-recovery-link" disabled={loading} onClick={()=>{setPassword('');setError('');setRecoveryNotice('');setRecovering(true);}}>Olvidé mi contraseña</button>

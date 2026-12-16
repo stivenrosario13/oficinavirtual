@@ -16,7 +16,7 @@ using Microsoft.AspNetCore.Routing;
 
 internal static class InstitutionalDocumentEndpoints
 {
-	private static DocumentActor Actor(HttpContext c)
+	internal static DocumentActor Actor(HttpContext c)
 	{
 		string? id = c.User.FindFirstValue("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier") ?? "";
 		string? role = c.User.FindFirstValue("http://schemas.microsoft.com/ws/2008/06/identity/claims/role") ?? "";
@@ -27,7 +27,8 @@ internal static class InstitutionalDocumentEndpoints
 		string? assignedDepartment = ((text != null && text != "ALL") ? DepartmentAccounts.Names.GetValueOrDefault(text) : null);
 		bool warehouseRequestOnly = WarehouseRequesterProfile.IsRequester(c.User);
 		bool warehouseAuthorize = Permission(c, "canAuthorizeWarehouseRequests") && OperationalPermissions.Allowed(c.User, "canDecideDocuments");
-		return new DocumentActor(id, role, team, name, login, assignedDepartment, null, warehouseRequestOnly, warehouseAuthorize);
+		bool canProcessAdministrative = OperationalPermissions.Allowed(c.User, "canReceiveDocuments") || OperationalPermissions.Allowed(c.User, "canDecideDocuments");
+		return new DocumentActor(id, role, team, name, login, assignedDepartment, null, warehouseRequestOnly, warehouseAuthorize, canProcessAdministrative);
 	}
 
 	private static bool Permission(HttpContext c, string key)
@@ -134,12 +135,32 @@ internal static class InstitutionalDocumentEndpoints
 			return (institutionalFile == null) ? Results.NotFound() : Results.Ok(new { institutionalFile.Id, institutionalFile.WarehouseRequest });
 		}));
 		routeGroupBuilder.MapGet("/overview", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext c, Database db, CancellationToken ct) => Results.Ok(await db.InstitutionalOverview(Actor(c), Area(c), Channel(c), ct))));
+		routeGroupBuilder.MapGet("/administrative-notices", async (HttpContext c, Database db, CancellationToken ct) =>
+		{
+			DocumentActor actor = Actor(c);
+			var since = DateTimeOffset.UtcNow.AddDays(-1);
+			var rows = await Database.RetryTransientRead(token => db.InstitutionalListFiltered(actor, "communications", "requirements", token,
+				hydrate: false, administrative: true, warehouse: false, summary: true, department: "", activeOnly: true,
+				administrativeSentAfter: since), ct);
+			return Results.Ok(rows.Where(row => row.SentUtc.HasValue && !row.IsOwner && (row.IsRecipient || actor.Role == "Administrator"))
+				.OrderByDescending(row => row.SentUtc).Take(25).Select(row => new
+				{
+					row.Id, row.Title, row.SentUtc, Number = row.AdministrativeRequest?.Number
+				}));
+		});
 		routeGroupBuilder.MapGet("", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext c, Database db, CancellationToken ct) =>
 		{
 			DocumentActor a = Actor(c);
-			IEnumerable<InstitutionalFile> source = await db.InstitutionalList(a, Area(c), Channel(c), ct);
 			string view = c.Request.Query["view"].ToString();
 			string dept = c.Request.Query["department"].ToString();
+			bool contractLookup = c.Request.Query["contractLookup"] == "1";
+			if (contractLookup && (!AdministrativeProfiles.CanConsultAgencyContracts(a) || !OperationalPermissions.Allowed(c.User, "canViewDocuments"))) return Results.Forbid();
+			bool administrative = c.Request.Query["administrative"] == "1";
+			bool warehouse = c.Request.Query["warehouse"] == "1";
+			bool summary = c.Request.Query["summary"] == "1";
+			IEnumerable<InstitutionalFile> source = await db.InstitutionalListFiltered(a, Area(c), Channel(c), ct,
+				hydrate: false, administrative || contractLookup, warehouse, summary, dept, activeOnly: view != "trash");
+			if (contractLookup) source = source.Where(d => d.AdministrativeRequest is { } request && AdministrativeProfiles.IsContractForm(request));
 			source = source.Where((InstitutionalFile d) =>
 			{
 				if (!(view == "trash"))
@@ -203,7 +224,7 @@ internal static class InstitutionalDocumentEndpoints
 				return Results.NotFound();
 			}
 			DocumentActor a = Actor(c);
-			InstitutionalFile institutionalFile = (await db.InstitutionalList(a, "communications", "requirements", ct)).FirstOrDefault((InstitutionalFile d) => d.AdministrativeRequest?.Number == number && d.RecipientDepartment == "Administración" && !d.Trashed);
+			InstitutionalFile institutionalFile = (await db.InstitutionalList(a, "communications", "requirements", ct, hydrate: false)).FirstOrDefault((InstitutionalFile d) => d.AdministrativeRequest?.Number == number && (d.RecipientDepartment == "Administración" || LaborBenefitsWorkflow.Applies(d)) && !d.Trashed);
 			return (institutionalFile == null) ? Results.NotFound() : Results.Ok(new { institutionalFile.Id, institutionalFile.Title, institutionalFile.Status, institutionalFile.Department, institutionalFile.ReceivedUtc, institutionalFile.DecisionUtc, institutionalFile.DecisionBy, institutionalFile.AdministrativeDelivery, institutionalFile.AdministrativeRequest });
 		}));
 		routeGroupBuilder.MapGet("/{id:long}", (Func<long, HttpContext, Database, CancellationToken, Task<IResult>>)(async (long id, HttpContext c, Database db, CancellationToken ct) =>
@@ -275,6 +296,14 @@ internal static class InstitutionalDocumentEndpoints
 			{
 			case "approve":
 			case "restore":
+			case "benefits-receive":
+			case "benefits-send-administration":
+			case "benefits-ready":
+			case "benefits-authorize-checks":
+			case "benefits-send-cashier":
+			case "benefits-paid":
+			case "benefits-return":
+			case "benefits-resubmit":
 			case "receive":
 			case "unshare":
 			case "sign":
@@ -426,7 +455,7 @@ internal static class InstitutionalDocumentEndpoints
 		routeGroupBuilder.MapGet("/verify/{token}", (Func<string, HttpContext, Database, CancellationToken, Task<IResult>>)(async (string token, HttpContext c, Database db, CancellationToken ct) =>
 		{
 			DocumentActor a = Actor(c);
-			IEnumerable<InstitutionalFile> source = (await db.InstitutionalList(a, "communications", "requests", ct)).Concat(await db.InstitutionalList(a, "communications", "requirements", ct));
+			IEnumerable<InstitutionalFile> source = (await db.InstitutionalList(a, "communications", "requests", ct, hydrate: false)).Concat(await db.InstitutionalList(a, "communications", "requirements", ct, hydrate: false));
 			InstitutionalFile institutionalFile = source.FirstOrDefault((InstitutionalFile x) => x.VerificationToken == token && x.ReceivedUtc.HasValue && !x.Trashed);
 			IResult result;
 			if (institutionalFile == null)
@@ -951,9 +980,12 @@ internal static class InstitutionalDocumentEndpoints
 				}
 				goto IL_2137;
 				IL_17f4:
-				if (administrativeRequest.FormType == "LABOR_BENEFITS_REQUEST" && (destination != "Contabilidad" || (sourceDepartment != "Recursos Humanos" && sourceDepartment != "Administración")))
+				if (administrativeRequest.FormType == "LABOR_BENEFITS_REQUEST" &&
+					(area != "communications" || channel != "requirements" || draft || recipient != null ||
+					 destination != "Contabilidad" || (!c.Request.RouteValues.ContainsKey("id") &&
+					 (sourceDepartment is not ("Recursos Humanos" or "Administración") || !LaborBenefitsWorkflow.CanCreate(a)))))
 				{
-					return Error("La solicitud de prestaciones debe ser enviada por Recursos Humanos o Administración a Contabilidad.");
+					return Error("Solo Recursos Humanos puede crear y enviar la solicitud de cheques al departamento de Contabilidad.");
 				}
 				if (administrativeRequest.FormType == "BLANK_CHECKS_DELIVERY" && (destination != "Contabilidad" || sourceDepartment != "Administración"))
 				{
@@ -984,6 +1016,7 @@ internal static class InstitutionalDocumentEndpoints
 						return Error("La agencia seleccionada no está disponible para tu cuenta.");
 					}
 					JsonObject normalized = JsonNode.Parse(data.GetRawText())!.AsObject();
+					IncidentDecisionWorkflow.RemoveDecisionData(normalized);
 					normalized["groupName"] = incidentAgency.Grupo;
 					normalized["incidentAgencyName"] = $"{incidentAgency.Codigo} · {incidentAgency.Terminal}";
 					foreach (JsonObject row in normalized["rows"]!.AsArray().OfType<JsonObject>()) row["agencyId"] = incidentAgency.Codigo;
@@ -1016,18 +1049,6 @@ internal static class InstitutionalDocumentEndpoints
 					};
 				}
 				if (!AdministrativeProfiles.CanRead(a, administrativeRequest))
-				{
-					return Results.Forbid();
-				}
-				bool flag24 = a.Role == "GroupAdministrator";
-				bool flag25 = flag24;
-				if (flag25)
-				{
-					text4 = administrativeRequest.FormType;
-					flag = ((text4 == "CONTRACT_REQUEST" || text4 == "CONTRACT_RENEWAL" || text4 == "INCIDENT_REPORT") ? true : false);
-					flag25 = !flag;
-				}
-				if (flag25)
 				{
 					return Results.Forbid();
 				}

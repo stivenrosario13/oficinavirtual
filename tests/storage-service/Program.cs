@@ -69,6 +69,11 @@ var pending=Scenario(_=>Task.FromResult(Json(HttpStatusCode.OK,new{id="pending",
 await Expect("STORAGE_PROCESSING",()=>pending.Upload(pdf,"application/pdf","document",default));
 await Expect("STORAGE_VERIFY",()=>service.Download(StorageFiles.Decode(stored) with{Sha256="wrong"},default));
 StorageFiles.Configure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{{"STORAGE_ENABLED","true"}}).Build());
+var databaseFallback=await StorageFiles.Store(pdf,"document",default);
+Check(databaseFallback.SequenceEqual(pdf)&&!StorageFiles.IsReference(databaseFallback),"Sin credencial conserva PDF en SQL");
+var fallbackDataUrl="data:image/png;base64,"+Convert.ToBase64String(png);
+Check(await StorageFiles.StoreDataUrl(fallbackDataUrl,default)==fallbackDataUrl,"Sin credencial conserva imagen incrustada en SQL");
+StorageFiles.Configure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{{"STORAGE_ENABLED","true"},{"STORAGE_DATABASE_FALLBACK","false"}}).Build());
 await Expect("STORAGE_CONFIG",()=>StorageFiles.Store(pdf,"document",default));
 Check((await StorageFiles.Read(png,default)).SequenceEqual(png),"Lectura antigua funciona sin credencial");
 var missingReport = await StorageVerification.Run("public", default);

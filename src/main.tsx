@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import AppErrorBoundary from "./components/vite/AppErrorBoundary";
@@ -67,10 +67,29 @@ import "./mobile-section-navigation-v423.css";
 import "./form-theme-v501.css";
 import "./portal-card-navigation-v525.css";
 import "./v520-integral-restoration-v528.css";
+import "./portal-mobile-usability.css";
+import "./portal-mobile-bottom-navigation.css";
+import "./portal-mobile-page-titles.css";
+import "./portal-request-board-layout.css";
+import "./portal-incident-ticket-layout.css";
+import "./portal-sidebar-refresh.css";
+import "./portal-control-headers.css";
 
 // Completa el registro para módulos heredados que todavía manejan sus propias
 // solicitudes y para errores asíncronos que no llegan a un ErrorBoundary.
+function isPortalRuntimeError(reason: unknown, filename?: string): boolean {
+  if (reason instanceof Error && (reason.name === "AbortError" || "code" in reason && reason.code === "REQUEST_TIMEOUT")) return false;
+  const locationPattern = /(?:https?|chrome-extension|moz-extension|safari-web-extension|blob):[^\s)]+/i;
+  const resource = filename || (reason instanceof Error ? reason.stack?.match(locationPattern)?.[0] : undefined);
+  if (!resource) return false;
+  try {
+    const url = new URL(resource, window.location.href);
+    return url.origin === window.location.origin && /^\/(?:[^/]+\/)?assets\/[^/]+\.m?js(?::\d+){0,2}$/.test(url.pathname);
+  } catch { return false; }
+}
+
 window.addEventListener("error", (event) => {
+  if (!isPortalRuntimeError(event.error, event.filename)) return;
   reportOperationalError({
     action: "INTERFACE_ERROR",
     reference: event.filename ? event.filename.split("/").pop() : "Interfaz",
@@ -79,6 +98,7 @@ window.addEventListener("error", (event) => {
 });
 window.addEventListener("unhandledrejection", (event) => {
   const reason = event.reason;
+  if (!isPortalRuntimeError(reason)) return;
   reportOperationalError({
     action: "ASYNC_ERROR",
     reference: "Operación asíncrona",
@@ -86,10 +106,13 @@ window.addEventListener("unhandledrejection", (event) => {
   });
 });
 
+const PublicServiceTurns = lazy(() => import("./components/vite/ServiceTurns").then(module => ({ default: module.PublicServiceTurns })));
+const isPublicTurnScreen = /^\/turnos\/pantalla\/?$/.test(window.location.pathname);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <App />
+      {isPublicTurnScreen ? <Suspense fallback={<p role="status">Cargando pantalla de turnos…</p>}><PublicServiceTurns /></Suspense> : <App />}
     </AppErrorBoundary>
   </StrictMode>,
 );

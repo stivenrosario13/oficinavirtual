@@ -1,0 +1,145 @@
+/* Keep the board's own heading, including its actions and department context. */
+.administrative-portal:has(> .department-section-content .ar-board-view:not([hidden]) .ar-hero) > .mc-page-heading {
+  display: none !important;
+}
+
+.administrative-portal:has(> .department-section-content > .warehouse-pdf-management.embedded) {
+  --request-panel: #102a3e;
+  --request-line: #2d5269;
+  --request-text: #f3f9ff;
+  --request-muted: #b3cbdc;
+  --request-accent: #76e0fa;
+  gap: 0;
+}
+
+/* The page title and the embedded toolbar form a single masthead. */
+.administrative-portal:has(> .department-section-content > .warehouse-pdf-management.embedded) > .mc-page-heading {
+  margin: 0;
+  padding-bottom: 8px !important;
+  border: 1px solid var(--request-line);
+  border-bottom: 0;
+  border-radius: 17px 17px 0 0;
+  background: radial-gradient(ellipse at top, #16384b, #0a1d2e 86%) !important;
+}
+
+.administrative-portal > .department-section-content > .warehouse-pdf-management.embedded > .mc-page-heading {
+  width: 100%;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 0;
+  padding: 0 14px 18px !important;
+  margin: 0 0 16px;
+  border: 1px solid var(--request-line);
+  border-top: 0;
+  border-radius: 0 0 17px 17px;
+  background: #0a1d2e !important;
+}
+
+.administrative-portal > .department-section-content > .warehouse-pdf-management.embedded > .mc-page-heading > div:first-child {
+  display: none !important;
+}
+
+.administrative-portal > .department-section-content > .warehouse-pdf-management.embedded > .mc-page-heading > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.administrative-portal > .department-section-content > .warehouse-pdf-management.embedded {
+  & > .mc-page-heading button,
+  & .mc-searchbar button,
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) .mc-side-panel > button {
+    min-height: 42px;
+    border: 1px solid var(--request-line);
+    border-radius: 9px;
+    background: var(--request-panel);
+    color: var(--request-text);
+    font-size: .875rem;
+  }
+
+  & > .mc-page-heading button.primary {
+    border-color: var(--request-accent);
+    background: var(--request-accent);
+    color: #082033;
+    font-weight: 800;
+  }
+
+  & .mc-summary {
+    margin: 0 0 16px;
+  }
+
+  & .mc-searchbar {
+    margin: 0 0 14px;
+    padding: 12px;
+    background: var(--request-panel);
+    border-color: var(--request-line);
+  }
+
+  & .mc-searchbar > label {
+    flex-basis: 240px;
+    min-width: 0;
+    min-height: 42px;
+    border: 1px solid #48728b;
+    border-radius: 8px;
+    background: #081d2e;
+    padding: 0 10px;
+  }
+
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    reading-flow: grid-rows;
+    gap: 14px;
+  }
+
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) > aside {
+    grid-row: 1;
+    position: static;
+  }
+
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) .mc-side-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) .mc-side-panel h4 {
+    width: 100%;
+    margin: 0;
+    color: var(--request-muted);
+  }
+
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) .mc-side-panel > button {
+    width: auto;
+    padding: 8px 12px;
+  }
+
+  & .mc-catalog-layout:has(.warehouse-pdf-list.list) .mc-side-panel > button.active,
+  & .mc-view-switch button[aria-pressed="true"] {
+    border-color: var(--request-accent);
+    background: #184559;
+    color: var(--request-text);
+  }
+
+  & .mc-results {
+    margin-bottom: 10px;
+    color: var(--request-text);
+  }
+
+}
+
+@media (max-width: 740px) {
+  .administrative-portal > .department-section-content > .warehouse-pdf-management.embedded {
+    & > .mc-page-heading > div:last-child { width: 100%; }
+    & > .mc-page-heading button { justify-content: center; }
+    & .mc-searchbar > label { flex-basis: 100%; }
+    & .mc-searchbar input { font-size: 16px; }
+  }
+}

@@ -1,0 +1,16 @@
+.executive-reports .executive-area-totals {
+  background: linear-gradient(145deg, #0b2235, #102e43);
+  border-color: #35647d;
+  color: #e9f7ff;
+}
+.executive-reports .executive-area-totals h3,
+.executive-reports .executive-area-totals article > strong {
+  color: #e9f7ff;
+}
+.executive-reports .executive-area-totals header p { color: #b6cddd; }
+.executive-reports .executive-area-totals article > span { background: #244559; }
+.executive-reports .executive-area-totals article i { background: linear-gradient(90deg, #18a5be, #72deed); }
+.executive-reports .executive-area-totals article > b {
+  color: #a2ebf8;
+  font-variant-numeric: tabular-nums;
+}

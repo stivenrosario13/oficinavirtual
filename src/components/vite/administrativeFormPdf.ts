@@ -1,15 +1,15 @@
 
 
-import {administrativeFormSealSpaces} from './administrativeSealLayout';
+import {administrativeFormSealSpaces,administrativeObservationsSpace} from './administrativeSealLayout';
 
 export type AdministrativePdfField={label:string;value:string};
-export type AdministrativePdfTable={title:string;headers:string[];rows:string[][];widths?:number[]};
+export type AdministrativePdfTable={title:string;headers:string[];rows:string[][];widths?:number[];startOnPageTwo?:boolean};
 export type AdministrativePdfSection={title:string;text:string};
 export type AdministrativeFormPdfInput={
   number:string;title:string;subtitle:string;department:string;createdBy:string;createdByLogin:string;
   responsible:string;target:string;fields:AdministrativePdfField[];tables?:AdministrativePdfTable[];notes?:string;
   bodySections?:AdministrativePdfSection[];
-  registrationOnly?:boolean;detailsOnlyAfterFirstPage?:boolean;hideCustodySpaces?:boolean;signatureLabels?:string[];createdAt?:Date;logoData:string;origin?:string;
+  registrationOnly?:boolean;detailsOnlyAfterFirstPage?:boolean;hideCustodySpaces?:boolean;omitSignatureSection?:boolean;omitPageNumbers?:boolean;sealsOnly?:boolean;signatureLabels?:string[];createdAt?:Date;logoData:string;origin?:string;
 };
 
 export async function buildAdministrativeFormPdf(input:AdministrativeFormPdfInput){
@@ -28,52 +28,75 @@ export async function buildAdministrativeFormPdf(input:AdministrativeFormPdfInpu
   const need=(height:number)=>{if(y+height>contentBottom())newPage(true)};
   const section=(title:string)=>{need(12);pdf.setFillColor(...pale);pdf.roundedRect(12,y,186,7.5,1.2,1.2,'F');pdf.setFont('helvetica','bold');pdf.setFontSize(7);color(navy);pdf.text(title,16,y+5);y+=12;};
   let fieldRowHeight=14;
-  const field=(item:AdministrativePdfField,index:number,next?:AdministrativePdfField)=>{const width=86,x=index%2===0?16:108;const lines=split(item.value,width,4),height=Math.max(14,lines.length*4+9);if(index%2===0){fieldRowHeight=Math.max(height,next?split(next.value,width,4).length*4+9:14);need(fieldRowHeight);}pdf.setFont('helvetica','bold');pdf.setFontSize(5.8);color(muted);pdf.text(item.label.toUpperCase(),x,y);pdf.setFont('helvetica','normal');pdf.setFontSize(7.8);color(ink);pdf.text(lines,x,y+5);pdf.setDrawColor(...line);pdf.line(x,y+height-3,x+86,y+height-3);if(index%2===1)y+=fieldRowHeight;return height;};
+  const field=(item:AdministrativePdfField,index:number,next?:AdministrativePdfField)=>{const width=86,x=index%2===0?16:108;pdf.setFont('helvetica','normal');pdf.setFontSize(9.5);const lines=split(item.value,width,4),height=Math.max(15,lines.length*4.2+9);if(index%2===0){fieldRowHeight=Math.max(height,next?split(next.value,width,4).length*4.2+9:15);need(fieldRowHeight);}pdf.setFont('helvetica','bold');pdf.setFontSize(7);color(muted);pdf.text(item.label.toUpperCase(),x,y);pdf.setFont('helvetica','normal');pdf.setFontSize(9.5);color(ink);pdf.text(lines,x,y+5);pdf.setDrawColor(...line);pdf.line(x,y+height-3,x+86,y+height-3);if(index%2===1)y+=fieldRowHeight;};
+  const writeBody=(title:string,text:string)=>{
+    need(27);section(title);
+    pdf.setFont('helvetica','normal');pdf.setFontSize(9);
+    const lines=pdf.splitTextToSize(text||'No registrado',176) as string[];
+    for(let offset=0;offset<lines.length;){
+      const available=Math.floor((contentBottom()-y-7)/4);
+      if(available<1){newPage(true);continue;}
+      const chunk=lines.slice(offset,offset+available);
+      pdf.setFont('helvetica','normal');pdf.setFontSize(9);color(ink);pdf.text(chunk,17,y+5);
+      y+=chunk.length*4+7;offset+=chunk.length;
+      if(offset<lines.length)newPage(true);
+    }
+  };
   newPage();section(input.registrationOnly?'01 / REGISTRO DE CONSUMO':'01 / CONTROL Y ENRUTAMIENTO');
   const control=[{label:input.registrationOnly?'Departamento':'Departamento solicitante',value:input.department},{label:'Creado por',value:input.createdBy},{label:input.registrationOnly?'Responsable del registro':'Responsable de recepción',value:input.responsible},{label:'Destino o beneficiario',value:input.target}];
   for(let index=0;index<control.length;index++)field(control[index],index,control[index+1]);if(control.length%2)y+=fieldRowHeight;
-  section(input.registrationOnly?'02 / DATOS DEL REGISTRO':'02 / DATOS DE LA SOLICITUD');
+  if(input.fields.length)section(input.registrationOnly?'02 / DATOS DEL REGISTRO':'02 / DATOS DE LA SOLICITUD');
   for(let index=0;index<input.fields.length;index++)field(input.fields[index],index,input.fields[index+1]);if(input.fields.length%2)y+=fieldRowHeight;
+  if(!input.sealsOnly){
   for(const table of input.tables||[]){
-    need(29);section(table.title);const widths=table.widths||table.headers.map(()=>186/table.headers.length);
-    const header=()=>{pdf.setFillColor(...navy);pdf.rect(12,y,186,8,'F');let x=12;pdf.setFont('helvetica','bold');pdf.setFontSize(5.6);pdf.setTextColor(255,255,255);table.headers.forEach((label,index)=>{pdf.text(split(label,widths[index]-4,2),x+2,y+5);x+=widths[index]});y+=8;};
-    need(20);header();
+    if(page===1&&(table.startOnPageTwo||input.detailsOnlyAfterFirstPage))newPage(true);
+    need(34);section(table.title);const widths=table.widths||table.headers.map(()=>186/table.headers.length);
+    const header=()=>{pdf.setFillColor(...navy);pdf.rect(12,y,186,11,'F');let x=12;pdf.setFont('helvetica','bold');pdf.setFontSize(7.3);pdf.setTextColor(255,255,255);table.headers.forEach((label,index)=>{pdf.text(split(label,widths[index]-4,2),x+2,y+4.4);x+=widths[index]});y+=11;};
+    header();
     for(const row of table.rows){
-      pdf.setFont('helvetica','normal');pdf.setFontSize(6.2);
+      pdf.setFont('helvetica','normal');pdf.setFontSize(8.3);
       const cells=row.map((value,index)=>pdf.splitTextToSize(value||'No registrado',widths[index]-4) as string[]);
-      const height=Math.max(9,...cells.map(lines=>lines.length*3.5+4));
+      const height=Math.max(9,...cells.map(lines=>lines.length*3.8+4));
       if(y+height>contentBottom()){newPage(true);section(table.title+' (continuación)');header();}
-      let x=12;pdf.setDrawColor(...line);pdf.rect(12,y,186,height);pdf.setFont('helvetica','normal');pdf.setFontSize(6.2);color(ink);
+      let x=12;pdf.setDrawColor(...line);pdf.rect(12,y,186,height);pdf.setFont('helvetica','normal');pdf.setFontSize(8.3);color(ink);
       cells.forEach((lines,index)=>{if(index)pdf.line(x,y,x,y+height);pdf.text(lines,x+2,y+5);x+=widths[index]});y+=height;
     }
   }
-  for(const body of input.bodySections||[]){section(body.title);const lines=pdf.splitTextToSize(body.text||'No registrado',176) as string[];for(let offset=0;offset<lines.length;){const available=Math.max(1,Math.floor((contentBottom()-y-8)/4));if(available<2){newPage(true);continue;}const chunk=lines.slice(offset,offset+available),height=chunk.length*4+7;pdf.setFont('helvetica','normal');pdf.setFontSize(7.4);color(ink);pdf.text(chunk,17,y+5);y+=height;offset+=chunk.length;if(offset<lines.length)newPage(true);}}
-  // Incident reports reserve every workflow stamp on page one. Continuation
-  // pages contain only ticket details and the institutional footer.
-  if(!input.detailsOnlyAfterFirstPage){
-    pdf.setFont('helvetica','normal');pdf.setFontSize(7.6);
-    const noteLines=pdf.splitTextToSize(input.notes||'Sin observaciones adicionales.',81) as string[];
-    if(noteLines.length>6){
-      section('03 / MOTIVO Y OBSERVACIONES');
-      const fullLines=pdf.splitTextToSize(input.notes||'',176) as string[];
-      for(const text of fullLines){need(5);pdf.setFont('helvetica','normal');pdf.setFontSize(7.6);color(ink);pdf.text(text,17,y+4);y+=5;}
-      y+=4;
-    }
-    need(95);section(input.registrationOnly?'03 / OBSERVACIONES':'03 / OBSERVACIONES Y RECEPCIÓN');
-    pdf.setDrawColor(...line);pdf.roundedRect(12,y,186,35,2,2);
-    pdf.setFont('helvetica','normal');pdf.setFontSize(7.6);color(ink);
-    pdf.text(noteLines.length>6?'Motivo y observaciones detallados arriba.':noteLines,17,y+7);
-    y+=37;
-    const signatures=input.registrationOnly?['Registrado por']:input.signatureLabels||['Firma de quien solicita','Firma de quien autoriza','Firma de quien recibe'];section('04 / IDENTIDAD Y FIRMAS');need(34);const gap=4,width=(186-gap*2)/3;signatures.slice(0,3).forEach((label,index)=>{const x=12+index*(width+gap);pdf.setDrawColor(...line);pdf.roundedRect(x,y,width,24,2,2);pdf.line(x+5,y+15,x+width-5,y+15);pdf.setFont('helvetica','bold');pdf.setFontSize(5.7);color(navy);pdf.text(split(label.toUpperCase(),width-8,2),x+4,y+21)});pdf.setFont('helvetica','normal');pdf.setFontSize(5.4);color(muted);pdf.text(split(`${input.createdBy} · ${input.createdByLogin}`,180,1),12,y+31);
+  for(const body of input.bodySections||[]){
+    if(page===1&&input.detailsOnlyAfterFirstPage)newPage(true);
+    writeBody(body.title,body.text);
+  }
+  }
+  pdf.setFont('helvetica','normal');pdf.setFontSize(9.5);
+  const noteLines=pdf.splitTextToSize(input.notes||'Sin observaciones adicionales.',81) as string[];
+  const notesInSealArea=!input.registrationOnly&&!input.hideCustodySpaces&&noteLines.length<=5;
+  if(!notesInSealArea&&input.notes?.trim()){
+    if(page===1&&!input.registrationOnly&&!input.hideCustodySpaces)newPage(true);
+    writeBody('MOTIVO Y OBSERVACIONES',input.notes);
   }
   footer();
-  const sealSpaces=input.hideCustodySpaces?{status:administrativeFormSealSpaces.status}:administrativeFormSealSpaces;
-  if(!input.registrationOnly){pdf.setPage(1);pdf.setFillColor(...pale);pdf.roundedRect(12,174,186,7.5,1.2,1.2,'F');pdf.setFont('helvetica','bold');pdf.setFontSize(7);color(navy);pdf.text(input.hideCustodySpaces?'CONTROL DE RECEPCIÓN / AUTORIZACIÓN':'CONTROL DE AUTORIZACIÓN, ENTREGA Y RECEPCIÓN',16,179);
+  const standard=administrativeFormSealSpaces;
+  const sealSpaces=input.hideCustodySpaces?{status:{...standard.status,x:61.5}}:standard;
+  if(!input.registrationOnly){
+  pdf.setPage(1);
+  pdf.setFillColor(...pale);pdf.roundedRect(12,174,186,7.5,1.2,1.2,'F');pdf.setFont('helvetica','bold');pdf.setFontSize(8);color(navy);
+  pdf.text(input.hideCustodySpaces?'CONTROL DE RECEPCIÓN / AUTORIZACIÓN':'MOTIVO, OBSERVACIONES Y RECEPCIÓN',16,179);
+  if(!input.hideCustodySpaces){
+    const box=administrativeObservationsSpace;
+    pdf.setDrawColor(...line);pdf.roundedRect(box.x,box.top,box.width,box.height,2,2);
+    pdf.setFont('helvetica','bold');pdf.setFontSize(7.2);color(muted);pdf.text('MOTIVO / OBSERVACIONES',box.x+4,box.top+6);
+    pdf.setFont('helvetica','normal');pdf.setFontSize(9.5);color(ink);pdf.text(notesInSealArea?noteLines:'Observaciones completas en el detalle.',box.x+4,box.top+12);
+  }
+  if(!input.hideCustodySpaces){
+    pdf.setFillColor(...pale);pdf.roundedRect(12,222.5,186,7.5,1.2,1.2,'F');
+    pdf.setFont('helvetica','bold');pdf.setFontSize(8);color(navy);pdf.text('SELLOS DE ENTREGA Y RECEPCIÓN',16,227.5);
+  }
   for(const [key,box] of Object.entries(sealSpaces)){
     pdf.setDrawColor(...line);pdf.roundedRect(box.x,box.top,box.width,box.height,2,2);
-    pdf.setFontSize(6);color(muted);pdf.text(key==='status'?'SELLO DE RECEPCIÓN / AUTORIZACIÓN':key==='delivery'?'SELLO DE ENTREGA':'SELLO DE RECIBIDO',box.x+box.width/2,box.top+box.height/2,{align:'center'});
+    pdf.setFont('helvetica','bold');pdf.setFontSize(7.2);color(navy);pdf.text(key==='status'?'SELLO DE RECEPCIÓN / AUTORIZACIÓN':key==='delivery'?'ESPACIO PARA EL SELLO DE ENTREGA':'ESPACIO PARA EL SELLO DE RECIBIDO',box.x+4,box.top+6);
+    if(key!=='status')pdf.line(box.x+7,box.top+18,box.x+box.width-7,box.top+18);
   }
   }
   const markers=input.registrationOnly?'|REGISTRATION_ONLY=1':Object.entries(sealSpaces).map(([key,b])=>`|${key==='status'?'ADMIN_SEAL':key==='delivery'?'ADMIN_DELIVERY':'ADMIN_RECEIPT'}=1,${b.x},${b.top},${b.width},${b.height}`).join('');
-  for(let current=1;current<=pdf.getNumberOfPages();current++){pdf.setPage(current);pdf.setFont('helvetica','normal');pdf.setFontSize(5);color(muted);pdf.text(`${current} / ${pdf.getNumberOfPages()}`,198,279,{align:'right'});}pdf.setProperties({title:`${input.title} ${input.number}`,subject:`REAL-ADMINISTRATIVE-FORM-V376|RECEIPT_SIGNATURE_PAGE=${page}${markers}`,author:'REAL - Grupo Tejeda',creator:'Oficina Virtual'});return pdf.output('arraybuffer');
+  if(!input.omitPageNumbers)for(let current=1;current<=pdf.getNumberOfPages();current++){pdf.setPage(current);pdf.setFont('helvetica','normal');pdf.setFontSize(6.5);color(muted);pdf.text(`${current} / ${pdf.getNumberOfPages()}`,198,279,{align:'right'});}pdf.setProperties({title:`${input.title} ${input.number}`,subject:`REAL-ADMINISTRATIVE-FORM-V376|RECEIPT_SIGNATURE_PAGE=${input.registrationOnly?page:1}|ADMIN_FLOW=2${markers}`,author:'REAL - Grupo Tejeda',creator:'Oficina Virtual'});return pdf.output('arraybuffer');
 }

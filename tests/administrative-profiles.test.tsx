@@ -6,13 +6,13 @@ import AdministrativeRequests from '../src/components/vite/AdministrativeRequest
 import WarehouseRequestComposer from '../src/components/vite/WarehouseRequestComposer';
 import {assignedAdministrativeForms} from '../src/lib/administrative-profiles';
 import type {PortalSession} from '../src/lib/session';
-const session=(login:string)=>({email:login+'@grupotejeda.local',role:'Administrative',displayName:login} as PortalSession);
+const session=(login:string)=>({id:login,email:login+'@grupotejeda.local',role:'Administrative',displayName:login,permissions:{canViewDocuments:true}} as PortalSession);
 describe('assigned administrative forms',()=>{
- it('gives Gledys the complete existing administrative catalog',()=>{
+ it('keeps Gladys on fleet, modem, device and payment, with a separate SIM and marbete scope',()=>{
   const forms=assignedAdministrativeForms(' GLEDYS.TEJEDA@grupotejeda.local ')!;
-  expect(forms).toHaveLength(17);
-  for(const login of ['emma.mendoza','derihan.alisha','whilmaly.sulay','sandra.ramirez','emely.figueroa','diana.ventura'])
-   for(const kind of assignedAdministrativeForms(login)!)expect(forms).toContain(kind);
+  expect(forms).toHaveLength(15);
+  for(const kind of ['fleet','modem','device','payment'])expect(forms).toContain(kind);
+  for(const kind of ['sim','marbete'])expect(forms).not.toContain(kind);
   const html=renderToStaticMarkup(<AdministrativeRequestComposer session={session('gledys.tejeda')} department="Administración" onClose={()=>{}} onSaved={async()=>{}}/>);
   for(const title of ['Asignación de flota','Entrega de módem','Solicitud general','Relación de combustible'])expect(html).toContain(title);
  });
@@ -20,17 +20,23 @@ describe('assigned administrative forms',()=>{
   for(const login of ['emma.mendoza','derihan.alisha','whilmaly.sulay','sandra.ramirez','emely.figueroa','diana.ventura']){
    const html=renderToStaticMarkup(<AdministrativeRequestComposer session={session(login)} department="Administración" onClose={()=>{}} onSaved={async()=>{}}/>);
    const assigned=assignedAdministrativeForms(login)!;
-   const extraPayroll=['labor_benefits_request','blank_checks_delivery','signed_benefits_checks_delivery'].filter(kind=>!assigned.includes(kind)).length;
+   const extraPayroll=['emma.mendoza','derihan.alisha'].includes(login)?0:['labor_benefits_request','blank_checks_delivery','signed_benefits_checks_delivery'].filter(kind=>!assigned.includes(kind)).length;
    expect((html.match(/<strong>/g)||[]).length).toBe(assigned.length+extraPayroll+1);
-   if(login==='emma.mendoza'){expect(html).toContain('Asignación de flota');expect(html).not.toContain('Entrega de módem');}
-   if(login==='derihan.alisha'){expect(html).toContain('Entrega de módem');expect(html).not.toContain('Solicitud general');}
+   if(['emma.mendoza','derihan.alisha'].includes(login)){
+    for(const title of ['Asignación de flota','Entrega de módem','Entrega de SIM y equipo','Renovación de marbete','Reposición de SIM Claro / Altice'])expect(html).toContain(title);
+   }
+   if(login==='emma.mendoza')expect(html).toContain('Mandamiento de pago');
+   if(login==='derihan.alisha'){expect(html).not.toContain('Mandamiento de pago');expect(html).not.toContain('Solicitud general');}
   }
   expect(assignedAdministrativeForms('admin@local.com')).toBeUndefined();
  });
- it('shows the three payroll forms to every administrative account',()=>{
+ it('omits all three cheque forms only for Emma and Derihan',()=>{
   for(const login of ['gledys.tejeda','emma.mendoza','derihan.alisha','whilmaly.sulay','sandra.ramirez','emely.figueroa','diana.ventura']){
    const html=renderToStaticMarkup(<AdministrativeRequestComposer session={session(login)} department="Administración" onClose={()=>{}} onSaved={async()=>{}}/>);
-   for(const title of ['Solicitud de pago de prestaciones en cheque','Entrega de cheques en blanco a Contabilidad','Entrega de cheques firmados de prestaciones a Caja'])expect(html).toContain(title);
+   for(const title of ['Solicitud de pago de prestaciones en cheque','Entrega de cheques en blanco a Contabilidad','Entrega de cheques firmados de prestaciones a Caja']){
+    if(['emma.mendoza','derihan.alisha'].includes(login))expect(html).not.toContain(title);
+    else expect(html).toContain(title);
+   }
   }
  });
  it('keeps the payroll forms out of the main page and only in the new-request modal',()=>{

@@ -45,6 +45,12 @@ internal sealed partial class Database
 
 	private readonly List<(string Value, string Mode)> connections = new List<(string, string)>();
 
+	private readonly ConnectionFailover connectionFailover = new();
+
+	private readonly SemaphoreSlim supportCatalogDefaultsLock = new(1, 1);
+
+	private volatile bool supportCatalogDefaultsReady;
+
 	private readonly string? configurationError;
 
 	private static readonly JsonSerializerOptions StorageJson = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -425,7 +431,7 @@ internal sealed partial class Database
 					{
 						InstitutionalFile d = JsonSerializer.Deserialize<InstitutionalFile>(json, InstitutionalJson);
 						d.Id = id;
-						if (!d.Accessible(actor))
+						if (!d.AccessibleForChanges(actor))
 						{
 							text = "No tienes acceso a este formulario.";
 						}
@@ -455,7 +461,7 @@ internal sealed partial class Database
 							{
 								requiredKind = ((internetRequestInfo?.ItemKind == "EQUIPO") ? "MODEM" : null);
 							}
-							int num = ((requiredKind != null) ? ((!(internetRequestInfo?.ItemKind == "EQUIPO")) ? 1 : internetRequestInfo.ModemQuantity) : 0);
+							int num = requiredKind == null ? 0 : flag3 ? 1 : internetRequestInfo!.ModemQuantity;
 							List<Guid>? first = input.AssetIds ?? new List<Guid>();
 							Guid? assetId = input.AssetId;
 							IEnumerable<Guid> second;
@@ -471,6 +477,23 @@ internal sealed partial class Database
 								second = enumerable;
 							}
 							List<Guid> requestedIds = first.Concat(second).ToList();
+							var (savedSerial, savedLine) = flag3 ? AdministrativeProfiles.DeliveryIdentifiers(d.AdministrativeRequest) : (null, null);
+							bool automaticAssignment = requestedIds.Count == 0;
+							if (requiredKind != null && num > 0 && automaticAssignment)
+							{
+								await using SqlCommand savedAsset = new SqlCommand(@"
+SELECT TOP (@limit) id FROM dbo.administrative_assets WITH(UPDLOCK,HOLDLOCK)
+WHERE department=N'Administración' AND kind=@kind AND (request_id=@request OR identifier IN (@serial,@line))
+ORDER BY CASE WHEN request_id=@request THEN 0 WHEN identifier=@serial THEN 1 ELSE 2 END, id", c, tx);
+								savedAsset.Parameters.AddWithValue("@limit", num);
+								savedAsset.Parameters.AddWithValue("@kind", requiredKind);
+								savedAsset.Parameters.AddWithValue("@request", id);
+								savedAsset.Parameters.Add("@serial", SqlDbType.NVarChar, 100).Value = (object?)savedSerial ?? DBNull.Value;
+								savedAsset.Parameters.Add("@line", SqlDbType.NVarChar, 100).Value = (object?)savedLine ?? DBNull.Value;
+								await using var linked = await savedAsset.ExecuteReaderAsync(ct);
+								while (await linked.ReadAsync(ct)) requestedIds.Add(linked.GetGuid(0));
+								num = requestedIds.Count;
+							}
 							if (requestedIds.Count != num || requestedIds.Distinct().Count() != requestedIds.Count)
 							{
 								text = ((num == 0) ? "Esta solicitud no requiere activos de inventario." : $"Selecciona exactamente {num} unidad(es) disponible(s) del inventario.");
@@ -481,7 +504,7 @@ internal sealed partial class Database
 								string status = null;
 								foreach (Guid assetId2 in requestedIds.OrderBy((Guid value) => value))
 								{
-									await using (SqlCommand asset = new SqlCommand("SELECT kind,identifier,status FROM dbo.administrative_assets WITH(UPDLOCK,HOLDLOCK) WHERE id=@asset AND department=N'Administración'", c, tx))
+									await using (SqlCommand asset = new SqlCommand("SELECT kind,identifier,status,request_id FROM dbo.administrative_assets WITH(UPDLOCK,HOLDLOCK) WHERE id=@asset AND department=N'Administración'", c, tx))
 									{
 										asset.Parameters.AddWithValue("@asset", assetId2);
 										await using (SqlDataReader r = await asset.ExecuteReaderAsync(ct))
@@ -494,13 +517,18 @@ internal sealed partial class Database
 											string kind = r.GetString(0);
 											string identifier = r.GetString(1);
 											status = r.GetString(2);
+											long? linkedRequest = r.IsDBNull(3) ? null : r.GetInt64(3);
+											bool assignedHere = linkedRequest == id && status == "ASIGNADO";
 											await r.DisposeAsync();
-											if (kind != requiredKind || status != "DISPONIBLE")
+											if (kind != requiredKind || (status != "DISPONIBLE" && !assignedHere) || (linkedRequest.HasValue && linkedRequest != id))
 											{
-												text = "Selecciona activos disponibles del tipo solicitado.";
+												text = automaticAssignment
+													? "El activo registrado en el formulario no está disponible para esta entrega."
+													: "Selecciona activos disponibles del tipo solicitado.";
 												break;
 											}
 											identifiers.Add(identifier);
+											if (assignedHere) continue;
 											await using SqlCommand assign = new SqlCommand("UPDATE dbo.administrative_assets SET status='ASIGNADO',holder_type=@type,holder_name=@name,agency_code=@agency,request_id=@request,updated_utc=SYSUTCDATETIME() WHERE id=@asset AND department=N'Administración'", c, tx);
 											assign.Parameters.AddWithValue("@type", d.AdministrativeRequest.TargetType);
 											assign.Parameters.AddWithValue("@name", d.AdministrativeRequest.TargetName);
@@ -513,6 +541,7 @@ internal sealed partial class Database
 									if (text != null) break;
 								}
 								if (text != null) goto end_IL_03e7;
+								if (identifiers.Count == 0 && (savedSerial ?? savedLine) is { } savedIdentifier) identifiers.Add(savedIdentifier);
 								DateTime utcNow = DateTime.UtcNow;
 								d.AdministrativeDelivery = new AdministrativeDeliveryInfo(d.AdministrativeRequest?.Number ?? $"ADM-{id:D6}", actor.Name, actor.Login, input.ReceivedBy.Trim(), utcNow, (requestedIds.FirstOrDefault() == Guid.Empty) ? ((Guid?)null) : new Guid?(requestedIds.FirstOrDefault()), identifiers.FirstOrDefault(), identifiers);
 								d.History.Add(new InstitutionalEvent("deliver", actor.Name, actor.Login, utcNow, d.Status, d.ReceiptCode, d.ReceiverLogin, d.ReceivedUtc, null));
@@ -1114,7 +1143,8 @@ internal sealed partial class Database
 								institutionalFile.OriginalFileName = replacement.OriginalFileName;
 								institutionalFile.ContentType = "application/pdf";
 								institutionalFile.Size = data.Length;
-								institutionalFile.Status = (institutionalFile.AdministrativeRegistrationOnly ? "registered" : "pending");
+								institutionalFile.Status = LaborBenefitsWorkflow.Applies(institutionalFile) && institutionalFile.Status == "correction_requested"
+									? "correction_requested" : (institutionalFile.AdministrativeRegistrationOnly ? "registered" : "pending");
 								institutionalFile.ReceivedUtc = null;
 								institutionalFile.ReceivedByUserName = null;
 								institutionalFile.ReceiverDisplayName = null;
@@ -1429,7 +1459,8 @@ internal sealed partial class Database
 		{
 			await EnsureAgencyDirectorySchema(connection, ct);
 			List<AgencyLocationRow> list2;
-			await using (SqlCommand command = new SqlCommand("SELECT a.id,a.codigo,a.terminal,a.grupo,\n       COALESCE(p.direccion,a.directory_direccion),COALESCE(p.sector,a.directory_sector),\n       COALESCE(p.municipio,a.directory_municipio),COALESCE(p.provincia,a.directory_provincia),\n       CASE WHEN p.latitude BETWEEN -90 AND 90 AND p.longitude BETWEEN -180 AND 180 AND (p.latitude<>0 OR p.longitude<>0) THEN p.latitude ELSE a.expected_latitude END,\n       CASE WHEN p.latitude BETWEEN -90 AND 90 AND p.longitude BETWEEN -180 AND 180 AND (p.latitude<>0 OR p.longitude<>0) THEN p.longitude ELSE a.expected_longitude END\nFROM dbo.agencies a\nOUTER APPLY (SELECT TOP(1) p.* FROM dbo.agency_profiles p WHERE p.agency_id=a.id ORDER BY p.submitted_at DESC,p.id DESC) p\nWHERE a.is_active=1 AND (@scoped=0 OR EXISTS(\n    SELECT 1 FROM dbo.admin_user_groups ug WHERE ug.user_id=@userId AND ug.group_name=a.grupo))\nORDER BY a.grupo,a.terminal,a.id;", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand command = new SqlCommand("SELECT a.id,a.codigo,a.terminal,a.grupo,\n       COALESCE(p.direccion,a.directory_direccion),COALESCE(p.sector,a.directory_sector),\n       COALESCE(p.municipio,a.directory_municipio),COALESCE(p.provincia,a.directory_provincia),\n       CASE WHEN p.latitude BETWEEN -90 AND 90 AND p.longitude BETWEEN -180 AND 180 AND (p.latitude<>0 OR p.longitude<>0) THEN p.latitude ELSE a.expected_latitude END,\n       CASE WHEN p.latitude BETWEEN -90 AND 90 AND p.longitude BETWEEN -180 AND 180 AND (p.latitude<>0 OR p.longitude<>0) THEN p.longitude ELSE a.expected_longitude END\nFROM dbo.agencies a\nOUTER APPLY (SELECT TOP(1) p.* FROM dbo.agency_profiles p WHERE p.agency_id=a.id ORDER BY p.submitted_at DESC,p.id DESC) p\nWHERE a.is_active=1 AND (@scoped=0 OR EXISTS(\n    SELECT 1 FROM dbo.admin_user_groups ug WHERE ug.user_id=@userId AND ug.group_name=a.grupo) OR " + IndividualAgencyMatch("@userId") + ")\nORDER BY a.grupo,a.terminal,a.id;", connection))
 			{
 				AddScope(command, userId, role);
 				SqlDataReader reader = await command.ExecuteReaderAsync(ct);
@@ -2326,7 +2357,7 @@ internal sealed partial class Database
 		{
 			if (!userPermissionSchemaReady)
 			{
-				await using SqlCommand command = new SqlCommand("IF COL_LENGTH('dbo.admin_users','permissions_json') IS NULL ALTER TABLE dbo.admin_users ADD permissions_json nvarchar(max) NULL;\r\nIF COL_LENGTH('dbo.admin_users','support_team') IS NULL ALTER TABLE dbo.admin_users ADD support_team varchar(30) NULL;\r\nIF EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_role' AND (definition NOT LIKE '%WAREHOUSE%' OR definition NOT LIKE '%DEPARTMENT%'))\r\n    ALTER TABLE dbo.admin_users DROP CONSTRAINT CK_admin_users_role;\r\nIF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_role')\r\n    EXEC sys.sp_executesql N'ALTER TABLE dbo.admin_users WITH CHECK ADD CONSTRAINT CK_admin_users_role CHECK(role IN(''ADMINISTRATOR'',''VIEWER'',''GROUP_ADMIN'',''FISCALIZADOR'',''TECHNOLOGY'',''GENERAL_SERVICES'',''HUMAN_RESOURCES'',''WAREHOUSE'',''ADMINISTRATIVE'',''DEPARTMENT''))';\r\nIF EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_support_team' AND (definition NOT LIKE '%TECHNICIANS%' OR definition NOT LIKE '%WAREHOUSE%' OR definition NOT LIKE '%WORKSHOP%' OR definition NOT LIKE '%GENERAL_SERVICES%' OR definition NOT LIKE '%role=''WAREHOUSE''%' OR definition NOT LIKE '%DEPARTMENT%' OR definition NOT LIKE '%GENERAL_AUDIT%' OR definition NOT LIKE '%VAULT%' OR definition NOT LIKE '%CASHIER%' OR definition NOT LIKE '%role=''DEPARTMENT'' AND support_team IN(''TECHNOLOGY''%'))\r\n    ALTER TABLE dbo.admin_users DROP CONSTRAINT CK_admin_users_support_team;\r\nIF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_support_team')\r\n    EXEC sys.sp_executesql N'ALTER TABLE dbo.admin_users WITH CHECK ADD CONSTRAINT CK_admin_users_support_team CHECK((role<>''DEPARTMENT'' AND support_team IS NULL) OR (role=''DEPARTMENT'' AND support_team IN(''TECHNOLOGY'',''GENERAL_SERVICES'',''HUMAN_RESOURCES'',''ADMINISTRATIVE'',''WAREHOUSE'',''WORKSHOP'',''COMMUNICATION'',''COMMERCIALIZATION'',''TREASURY'',''ACCOUNTING'',''GENERAL_AUDIT'',''VAULT'',''CASHIER'',''CALL_CENTER'',''TECHNICAL_FAILURE'',''SUPERVISION'')) OR (role=''TECHNOLOGY'' AND support_team IN(''CALL_CENTER'',''TECHNICAL_FAILURE'',''TECHNICIANS'',''WAREHOUSE'',''WORKSHOP'')) OR (role=''GENERAL_SERVICES'' AND support_team=''WORKSHOP'') OR (role=''WAREHOUSE'' AND support_team=''WAREHOUSE''))';\r\nIF NOT EXISTS(SELECT 1 FROM dbo.admin_users WHERE email='jordy.arias@grupotejeda.local')\r\n    UPDATE dbo.admin_users SET email='jordy.arias@grupotejeda.local' WHERE email='yordy.arias@grupotejeda.local';\r\nUPDATE dbo.admin_users SET display_name=N'Jordy Arias' WHERE email='jordy.arias@grupotejeda.local' OR LOWER(display_name)=N'yordy arias';\r\nIF NOT EXISTS(SELECT 1 FROM dbo.admin_users WHERE email='michael.tejeda@grupotejeda.local')\r\n    UPDATE dbo.admin_users SET email='michael.tejeda@grupotejeda.local' WHERE email='maicol.tejeda@grupotejeda.local';\r\nUPDATE dbo.admin_users SET display_name=N'Michael Tejeda' WHERE email='michael.tejeda@grupotejeda.local' OR LOWER(display_name)=N'maicol tejeda';\r\nUPDATE dbo.admin_users SET role='TECHNOLOGY',support_team=NULL,permissions_json=NULL,is_active=1,updated_at=SYSUTCDATETIME()\r\nWHERE LOWER(REPLACE(email,'@grupotejeda.local','')) IN(N'joel.vizcaino',N'eddi.bono',N'yesica.mercedes',N'franklin.calderon',N'jordaniel.ortega');\r\nUPDATE u SET role='GENERAL_SERVICES',support_team=NULL,\r\n    permissions_json=JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(\r\n        CASE WHEN ISJSON(u.permissions_json)=1 THEN u.permissions_json ELSE N'{}' END,\r\n        '$.canAssignTickets',CAST(1 AS bit)),'$.canCreateTickets',CAST(1 AS bit)),'$.canResolveTickets',CAST(1 AS bit)),'$.canViewSupportDashboard',CAST(1 AS bit)),\r\n        '$.canViewSupportFindings',CAST(1 AS bit)),'$.canCancelFindingWithoutEvidence',CAST(1 AS bit)),'$.canCancelFindingWithReason',CAST(1 AS bit)),'$.canCancelFindingWithoutReason',CAST(0 AS bit)),\r\n    updated_at=CASE WHEN u.role<>'GENERAL_SERVICES' OR ISNULL(u.support_team,'')<>'' THEN SYSUTCDATETIME() ELSE u.updated_at END\r\nFROM dbo.admin_users u WHERE LOWER(u.email)=N'deliana.solis@grupotejeda.local';\r\nDECLARE @warehouseSalt varbinary(16)=0x7BDEAB3354DED475F071FA4B58B3AB62;\r\nDECLARE @warehouseHash varbinary(32)=0x2096941A8EDD017184CAA3E80BA9CC5097824ABE84149E3FD91C58F049B7F8C5;\r\nINSERT INTO dbo.admin_users(id,email,display_name,role,password_salt,password_hash,password_iterations,is_active,region,must_change_password,permissions_json,support_team)\r\nSELECT CONVERT(char(36),NEWID()),source.email,source.display_name,'WAREHOUSE',@warehouseSalt,@warehouseHash,210000,1,N'Almacén · '+source.position,1,source.permissions_json,'WAREHOUSE'\r\nFROM(VALUES\r\n  (N'bryan.arias@grupotejeda.local',N'Bryan Arias',N'Gerente',N'{\"canAuthorizeWarehouseRequests\":true,\"canLoadWarehouseInventory\":true}'),\r\n  (N'diorly.abreu@grupotejeda.local',N'Diorly Abreu',N'Encargada',N'{\"canAuthorizeWarehouseRequests\":true,\"canLoadWarehouseInventory\":true}'),\r\n  (N'ana.rodriguez@grupotejeda.local',N'Ana Rodriguez',N'Operadora',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}'),\r\n  (N'fernando.ortiz@grupotejeda.local',N'Fernando Ortiz',N'Operador',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}'),\r\n  (N'jordan.hellys@grupotejeda.local',N'Jordan Hellys',N'Operador',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}'),\r\n  (N'joan.matos@grupotejeda.local',N'Joan Matos',N'Operador',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}')\r\n)source(email,display_name,position,permissions_json)\r\nWHERE NOT EXISTS(SELECT 1 FROM dbo.admin_users existing WHERE LOWER(existing.email)=LOWER(source.email));\r\n-- Existing warehouse accounts may predate the warehouse role. Keep\r\n-- their identities, passwords and saved permissions while fixing\r\n-- the role/team used by QR tracking and pickup.\r\nUPDATE u SET role='WAREHOUSE',support_team='WAREHOUSE',updated_at=SYSUTCDATETIME()\r\nFROM dbo.admin_users u\r\nWHERE LOWER(u.email) IN(N'bryan.arias@grupotejeda.local',N'diorly.abreu@grupotejeda.local',N'ana.rodriguez@grupotejeda.local',N'fernando.ortiz@grupotejeda.local',N'jordan.hellys@grupotejeda.local',N'joan.matos@grupotejeda.local')\r\n  AND (u.role<>'WAREHOUSE' OR ISNULL(u.support_team,'')<>'WAREHOUSE');\r\nDECLARE @adonisPermissions nvarchar(max)=N'{\"canView\":true,\"canManage\":false,\"canManageUsers\":false,\"canManageAudits\":false,\"canViewDashboard\":false,\"canAudit\":false,\"canCreateTickets\":false,\"canAssignTickets\":false,\"canResolveTickets\":true,\"canConfigureProfile\":true,\"canExportAudits\":false,\"canViewSupportDashboard\":true,\"canViewAllSupportDepartments\":false,\"canConfigureSupport\":false,\"canViewSupportFindings\":true,\"canUseSupportChat\":true,\"canManageSupportChat\":false,\"canModerateSupportChat\":false,\"canDeleteSupportConversations\":false,\"canShareSupportConversations\":true,\"canDeleteSupportTickets\":false,\"canViewTicketNotifications\":true}';\r\nIF EXISTS(SELECT 1 FROM dbo.admin_users WHERE LOWER(email)=N'adonis.batista@grupotejeda.local')\r\n    UPDATE dbo.admin_users SET display_name=N'Adonis Batista',role='GENERAL_SERVICES',region=N'Técnicos Servicios Generales',support_team=NULL,is_active=1,permissions_json=@adonisPermissions,updated_at=SYSUTCDATETIME() WHERE LOWER(email)=N'adonis.batista@grupotejeda.local';\r\nELSE\r\n    INSERT INTO dbo.admin_users(id,email,display_name,role,password_salt,password_hash,password_iterations,is_active,region,must_change_password,permissions_json,support_team)\r\n    VALUES(CONVERT(char(36),NEWID()),N'adonis.batista@grupotejeda.local',N'Adonis Batista','GENERAL_SERVICES',@warehouseSalt,@warehouseHash,210000,1,N'Técnicos Servicios Generales',1,@adonisPermissions,NULL);", connection);
+				await using SqlCommand command = new SqlCommand("IF COL_LENGTH('dbo.admin_users','permissions_json') IS NULL ALTER TABLE dbo.admin_users ADD permissions_json nvarchar(max) NULL;\r\nIF COL_LENGTH('dbo.admin_users','support_team') IS NULL ALTER TABLE dbo.admin_users ADD support_team varchar(30) NULL;\r\nIF EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_role' AND (definition NOT LIKE '%WAREHOUSE%' OR definition NOT LIKE '%DEPARTMENT%'))\r\n    ALTER TABLE dbo.admin_users DROP CONSTRAINT CK_admin_users_role;\r\nIF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_role')\r\n    EXEC sys.sp_executesql N'ALTER TABLE dbo.admin_users WITH CHECK ADD CONSTRAINT CK_admin_users_role CHECK(role IN(''ADMINISTRATOR'',''VIEWER'',''GROUP_ADMIN'',''FISCALIZADOR'',''TECHNOLOGY'',''GENERAL_SERVICES'',''HUMAN_RESOURCES'',''WAREHOUSE'',''ADMINISTRATIVE'',''DEPARTMENT''))';\r\nIF EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_support_team' AND (definition NOT LIKE '%TECHNICIANS%' OR definition NOT LIKE '%WAREHOUSE%' OR definition NOT LIKE '%WORKSHOP%' OR definition NOT LIKE '%GENERAL_SERVICES%' OR definition NOT LIKE '%role=''WAREHOUSE''%' OR definition NOT LIKE '%DEPARTMENT%' OR definition NOT LIKE '%GENERAL_AUDIT%' OR definition NOT LIKE '%VAULT%' OR definition NOT LIKE '%CASHIER%' OR definition NOT LIKE '%role=''DEPARTMENT'' AND support_team IN(''TECHNOLOGY''%'))\r\n    ALTER TABLE dbo.admin_users DROP CONSTRAINT CK_admin_users_support_team;\r\nIF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.admin_users') AND name=N'CK_admin_users_support_team')\r\n    EXEC sys.sp_executesql N'ALTER TABLE dbo.admin_users WITH CHECK ADD CONSTRAINT CK_admin_users_support_team CHECK((role<>''DEPARTMENT'' AND support_team IS NULL) OR (role=''DEPARTMENT'' AND support_team IN(''TECHNOLOGY'',''GENERAL_SERVICES'',''HUMAN_RESOURCES'',''ADMINISTRATIVE'',''WAREHOUSE'',''WORKSHOP'',''COMMUNICATION'',''COMMERCIALIZATION'',''TREASURY'',''ACCOUNTING'',''GENERAL_AUDIT'',''VAULT'',''CASHIER'',''CALL_CENTER'',''TECHNICAL_FAILURE'',''SUPERVISION'')) OR (role=''TECHNOLOGY'' AND support_team IN(''CALL_CENTER'',''TECHNICAL_FAILURE'',''TECHNICIANS'',''WAREHOUSE'',''WORKSHOP'')) OR (role=''GENERAL_SERVICES'' AND support_team=''WORKSHOP'') OR (role=''WAREHOUSE'' AND support_team=''WAREHOUSE''))';\r\nIF NOT EXISTS(SELECT 1 FROM dbo.admin_users WHERE email='jordy.arias@grupotejeda.local')\r\n    UPDATE dbo.admin_users SET email='jordy.arias@grupotejeda.local' WHERE email='yordy.arias@grupotejeda.local';\r\nUPDATE dbo.admin_users SET display_name=N'Jordy Arias' WHERE email='jordy.arias@grupotejeda.local' OR LOWER(display_name)=N'yordy arias';\r\nIF NOT EXISTS(SELECT 1 FROM dbo.admin_users WHERE email='michael.tejeda@grupotejeda.local')\r\n    UPDATE dbo.admin_users SET email='michael.tejeda@grupotejeda.local' WHERE email='maicol.tejeda@grupotejeda.local';\r\nUPDATE dbo.admin_users SET display_name=N'Michael Tejeda' WHERE email='michael.tejeda@grupotejeda.local' OR LOWER(display_name)=N'maicol tejeda';\r\nUPDATE dbo.admin_users SET role='TECHNOLOGY',support_team=NULL,permissions_json=NULL,is_active=1,updated_at=SYSUTCDATETIME()\r\nWHERE LOWER(REPLACE(email,'@grupotejeda.local','')) IN(N'joel.vizcaino',N'eddi.bono',N'yesica.mercedes',N'jordaniel.ortega');\r\nUPDATE u SET role='GENERAL_SERVICES',support_team=NULL,\r\n    permissions_json=JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(\r\n        CASE WHEN ISJSON(u.permissions_json)=1 THEN u.permissions_json ELSE N'{}' END,\r\n        '$.canAssignTickets',CAST(1 AS bit)),'$.canCreateTickets',CAST(1 AS bit)),'$.canResolveTickets',CAST(1 AS bit)),'$.canViewSupportDashboard',CAST(1 AS bit)),\r\n        '$.canViewSupportFindings',CAST(1 AS bit)),'$.canCancelFindingWithoutEvidence',CAST(1 AS bit)),'$.canCancelFindingWithReason',CAST(1 AS bit)),'$.canCancelFindingWithoutReason',CAST(0 AS bit)),\r\n    updated_at=CASE WHEN u.role<>'GENERAL_SERVICES' OR ISNULL(u.support_team,'')<>'' THEN SYSUTCDATETIME() ELSE u.updated_at END\r\nFROM dbo.admin_users u WHERE LOWER(u.email)=N'deliana.solis@grupotejeda.local';\r\nDECLARE @warehouseSalt varbinary(16)=0x7BDEAB3354DED475F071FA4B58B3AB62;\r\nDECLARE @warehouseHash varbinary(32)=0x2096941A8EDD017184CAA3E80BA9CC5097824ABE84149E3FD91C58F049B7F8C5;\r\nINSERT INTO dbo.admin_users(id,email,display_name,role,password_salt,password_hash,password_iterations,is_active,region,must_change_password,permissions_json,support_team)\r\nSELECT CONVERT(char(36),NEWID()),source.email,source.display_name,'WAREHOUSE',@warehouseSalt,@warehouseHash,210000,1,N'Almacén · '+source.position,1,source.permissions_json,'WAREHOUSE'\r\nFROM(VALUES\r\n  (N'bryan.arias@grupotejeda.local',N'Bryan Arias',N'Gerente',N'{\"canAuthorizeWarehouseRequests\":true,\"canLoadWarehouseInventory\":true}'),\r\n  (N'diorly.abreu@grupotejeda.local',N'Diorly Abreu',N'Encargada',N'{\"canAuthorizeWarehouseRequests\":true,\"canLoadWarehouseInventory\":true}'),\r\n  (N'ana.rodriguez@grupotejeda.local',N'Ana Rodriguez',N'Operadora',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}'),\r\n  (N'fernando.ortiz@grupotejeda.local',N'Fernando Ortiz',N'Operador',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}'),\r\n  (N'jordan.hellys@grupotejeda.local',N'Jordan Hellys',N'Operador',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}'),\r\n  (N'joan.matos@grupotejeda.local',N'Joan Matos',N'Operador',N'{\"canAuthorizeWarehouseRequests\":false,\"canLoadWarehouseInventory\":false}')\r\n)source(email,display_name,position,permissions_json)\r\nWHERE NOT EXISTS(SELECT 1 FROM dbo.admin_users existing WHERE LOWER(existing.email)=LOWER(source.email));\r\n-- Existing warehouse accounts may predate the warehouse role. Keep\r\n-- their identities, passwords and saved permissions while fixing\r\n-- the role/team used by QR tracking and pickup.\r\nUPDATE u SET role='WAREHOUSE',support_team='WAREHOUSE',updated_at=SYSUTCDATETIME()\r\nFROM dbo.admin_users u\r\nWHERE LOWER(u.email) IN(N'bryan.arias@grupotejeda.local',N'diorly.abreu@grupotejeda.local',N'ana.rodriguez@grupotejeda.local',N'fernando.ortiz@grupotejeda.local',N'jordan.hellys@grupotejeda.local',N'joan.matos@grupotejeda.local')\r\n  AND (u.role<>'WAREHOUSE' OR ISNULL(u.support_team,'')<>'WAREHOUSE');\r\nDECLARE @adonisPermissions nvarchar(max)=N'{\"canView\":true,\"canManage\":false,\"canManageUsers\":false,\"canManageAudits\":false,\"canViewDashboard\":false,\"canAudit\":false,\"canCreateTickets\":false,\"canAssignTickets\":false,\"canResolveTickets\":true,\"canConfigureProfile\":true,\"canExportAudits\":false,\"canViewSupportDashboard\":true,\"canViewAllSupportDepartments\":false,\"canConfigureSupport\":false,\"canViewSupportFindings\":true,\"canUseSupportChat\":true,\"canManageSupportChat\":false,\"canModerateSupportChat\":false,\"canDeleteSupportConversations\":false,\"canShareSupportConversations\":true,\"canDeleteSupportTickets\":false,\"canViewTicketNotifications\":true}';\r\nIF EXISTS(SELECT 1 FROM dbo.admin_users WHERE LOWER(email)=N'adonis.batista@grupotejeda.local')\r\n    UPDATE dbo.admin_users SET display_name=N'Adonis Batista',role='GENERAL_SERVICES',region=N'Técnicos Servicios Generales',support_team=NULL,is_active=1,permissions_json=@adonisPermissions,updated_at=SYSUTCDATETIME() WHERE LOWER(email)=N'adonis.batista@grupotejeda.local';\r\nELSE\r\n    INSERT INTO dbo.admin_users(id,email,display_name,role,password_salt,password_hash,password_iterations,is_active,region,must_change_password,permissions_json,support_team)\r\n    VALUES(CONVERT(char(36),NEWID()),N'adonis.batista@grupotejeda.local',N'Adonis Batista','GENERAL_SERVICES',@warehouseSalt,@warehouseHash,210000,1,N'Técnicos Servicios Generales',1,@adonisPermissions,NULL);", connection);
 				await command.ExecuteNonQueryAsync(ct);
 				await EnsureBryanManagerProfile(connection, ct);
 				await EnsureAdministrativeProfiles(connection, ct);
@@ -2556,32 +2587,21 @@ internal sealed partial class Database
 		{
 			throw new InvalidOperationException("MSSQL_CONFIG:" + configurationError);
 		}
-		Exception last = null;
-		foreach (var candidate in connections)
+		return await connectionFailover.Open(connections.Count, async (index, token) =>
 		{
-			for (int attempt = 0; attempt < 3; attempt++)
+			SqlConnection connection = new SqlConnection(connections[index].Value);
+			try
 			{
-				SqlConnection connection = new SqlConnection(candidate.Value);
-				try
-				{
-					await connection.OpenAsync(ct);
-					return connection;
-				}
-				catch (Exception ex) when (!ct.IsCancellationRequested)
-				{
-					last = ex;
-					Console.Error.WriteLine($"SQL Server {candidate.Mode} (intento {attempt + 1}/3): {ex.Message}");
-					await connection.DisposeAsync();
-					if (IsTransientConnectionFailure(ex) && attempt != 2)
-					{
-						await Task.Delay(300 * (attempt + 1), ct);
-						continue;
-					}
-				}
-				break;
+				await connection.OpenAsync(token);
+				return connection;
 			}
-		}
-		throw last ?? new InvalidOperationException("MSSQL_CONFIG:No existe una conexión de SQL Server utilizable.");
+			catch
+			{
+				await connection.DisposeAsync();
+				throw;
+			}
+		}, IsTransientConnectionFailure,
+			(index, attempt, ex) => Console.Error.WriteLine($"SQL Server {connections[index].Mode} (intento {attempt}/3): {ex.Message}"), ct);
 	}
 
 	private static bool IsTransientConnectionFailure(Exception error)
@@ -2756,13 +2776,20 @@ internal sealed partial class Database
 
 	public async Task<List<AdminUserRow>> AdminUsers(CancellationToken ct)
 	{
+		return await ReadAdminUsers(null, ct);
+	}
+
+	private async Task<List<AdminUserRow>> ReadAdminUsers(Guid? userId, CancellationToken ct)
+	{
 		List<AdminUserRow> result;
 		await using (SqlConnection connection = await Open(ct))
 		{
 			await EnsureUserPermissionSchema(connection, ct);
 			List<AdminUserRow> users = new List<AdminUserRow>();
-			await using (SqlCommand command = new SqlCommand("SELECT id,email,display_name,role,is_active,last_login_at,created_at,region,contact,\r\n       CASE WHEN avatar_data IS NULL THEN 0 ELSE 1 END,must_change_password,permissions_json,support_team\r\nFROM dbo.admin_users ORDER BY role,display_name,email;", connection))
+			string userFilter = userId.HasValue ? " WHERE id=@id" : "";
+			await using (SqlCommand command = new SqlCommand("SELECT id,email,display_name,role,is_active,last_login_at,created_at,region,contact,\r\n       CASE WHEN avatar_data IS NULL THEN 0 ELSE 1 END,must_change_password,permissions_json,support_team\r\nFROM dbo.admin_users" + userFilter + " ORDER BY role,display_name,email;", connection))
 			{
+				if (userId.HasValue) command.Parameters.Add("@id", SqlDbType.Char, 36).Value = userId.Value.ToString();
 				await using SqlDataReader reader = await command.ExecuteReaderAsync(ct);
 				while (await reader.ReadAsync(ct))
 				{
@@ -2772,8 +2799,10 @@ internal sealed partial class Database
 			}
 			Dictionary<Guid, List<string>> groups = new Dictionary<Guid, List<string>>();
 			Dictionary<Guid, int> agencyCounts = new Dictionary<Guid, int>();
-			await using (SqlCommand command = new SqlCommand("SELECT ug.user_id,ug.group_name,COUNT(a.id) AS agency_count\r\nFROM dbo.admin_user_groups ug\r\nLEFT JOIN dbo.agencies a ON a.grupo=ug.group_name AND a.is_active=1\r\nGROUP BY ug.user_id,ug.group_name\r\nORDER BY ug.user_id,ug.group_name;", connection))
+			string groupFilter = userId.HasValue ? "WHERE ug.user_id=@id\r\n" : "";
+			await using (SqlCommand command = new SqlCommand("SELECT ug.user_id,ug.group_name,COUNT(a.id) AS agency_count\r\nFROM dbo.admin_user_groups ug\r\nLEFT JOIN dbo.agencies a ON a.grupo=ug.group_name AND a.is_active=1\r\n" + groupFilter + "GROUP BY ug.user_id,ug.group_name\r\nORDER BY ug.user_id,ug.group_name;", connection))
 			{
+				if (userId.HasValue) command.Parameters.Add("@id", SqlDbType.Char, 36).Value = userId.Value.ToString();
 				await using SqlDataReader reader = await command.ExecuteReaderAsync(ct);
 				while (await reader.ReadAsync(ct))
 				{
@@ -2793,18 +2822,23 @@ internal sealed partial class Database
 					item.Permissions["canManageDepartment"] = AreaManagerAccess.Default(ClaimRole(item.Role), item.SupportTeam, item.Email);
 				}
 			}
+			await EnsureUserAgencyAssignments(connection, ct);
+			var individualAgencies = await ReadIndividualAgencies(connection, userId, ct);
+			var sportAgencies = await ReadIndividualAgencies(connection, userId, ct, sportOnly: true);
 			result = users.Select((AdminUserRow user) => user with
 			{
 				Groups = (groups.GetValueOrDefault(user.Id) ?? new List<string>()),
-				AgencyCount = agencyCounts.GetValueOrDefault(user.Id)
+				AgencyCount = agencyCounts.GetValueOrDefault(user.Id),
+				AgencyIds = individualAgencies.GetValueOrDefault(user.Id) ?? new(),
+				SportAgencyIds = sportAgencies.GetValueOrDefault(user.Id) ?? new()
 			}).ToList();
 		}
 		return result;
 	}
 
-	private async Task<AdminUserRow?> AdminUser(Guid id, CancellationToken ct)
+	public async Task<AdminUserRow?> AdminUser(Guid id, CancellationToken ct)
 	{
-		return (await AdminUsers(ct)).FirstOrDefault((AdminUserRow user) => user.Id == id);
+		return (await ReadAdminUsers(id, ct)).SingleOrDefault();
 	}
 
 	public async Task<List<string>> AllGroupNames(CancellationToken ct)
@@ -2842,6 +2876,7 @@ internal sealed partial class Database
 		await using (SqlConnection connection = await Open(ct))
 		{
 			await EnsureUserPermissionSchema(connection, ct);
+			if (body.AgencyIds is not null || body.SportAgencyIds is not null) await EnsureUserAgencyAssignments(connection, ct);
 			AdminUserRow adminUserRow;
 			await using (SqlTransaction transaction = (SqlTransaction)(await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct)))
 			{
@@ -2890,6 +2925,8 @@ internal sealed partial class Database
 						await existing.ExecuteNonQueryAsync(ct);
 					}
 					await ReplaceAssignments(connection, transaction, id, body.Role, body.Region, body.Groups, ct);
+					await ReplaceIndividualAgencies(connection, transaction, id, body.AgencyIds, ct);
+					await ReplaceIndividualAgencies(connection, transaction, id, body.SportAgencyIds, ct, sportOnly: true);
 					await transaction.CommitAsync(ct);
 				}
 				catch
@@ -2910,6 +2947,7 @@ internal sealed partial class Database
 		await using (SqlConnection connection = await Open(ct))
 		{
 			await EnsureUserPermissionSchema(connection, ct);
+			if (body.AgencyIds is not null || body.SportAgencyIds is not null) await EnsureUserAgencyAssignments(connection, ct);
 			AdminUserRow adminUserRow2;
 			await using (SqlTransaction transaction = (SqlTransaction)(await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct)))
 			{
@@ -2943,6 +2981,8 @@ internal sealed partial class Database
 						}
 					}
 					await ReplaceAssignments(connection, transaction, id, body.Role, body.Region, body.Groups, ct);
+					await ReplaceIndividualAgencies(connection, transaction, id, body.AgencyIds, ct);
+					await ReplaceIndividualAgencies(connection, transaction, id, body.SportAgencyIds, ct, sportOnly: true);
 					await transaction.CommitAsync(ct);
 					goto end_IL_0230;
 					IL_067c:
@@ -3041,10 +3081,6 @@ internal sealed partial class Database
 		{
 			delete.Parameters.AddWithValue("@id", id.ToString());
 			await delete.ExecuteNonQueryAsync(ct);
-		}
-		if (role != "GROUP_ADMIN")
-		{
-			return;
 		}
 		foreach (string item in (from value in requested ?? new List<string>()
 			where !string.IsNullOrWhiteSpace(value)
@@ -3281,7 +3317,8 @@ internal sealed partial class Database
 		await using (SqlConnection connection = await Open(ct))
 		{
 			bool flag;
-			await using (SqlCommand command = new SqlCommand("SELECT COUNT(*) FROM dbo.agencies a\r\nWHERE a.id=@id AND a.is_active=1\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ));", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand command = new SqlCommand("SELECT COUNT(*) FROM dbo.agencies a\r\nWHERE a.id=@id AND a.is_active=1\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ) OR " + IndividualAgencyMatch("@userId") + ");", connection))
 			{
 				command.Parameters.AddWithValue("@id", id.ToString());
 				AddScope(command, userId, role);
@@ -3298,7 +3335,8 @@ internal sealed partial class Database
 		await using (SqlConnection connection = await Open(ct))
 		{
 			bool flag;
-			await using (SqlCommand command = new SqlCommand("SELECT COUNT(*) FROM dbo.agency_profiles p\r\nINNER JOIN dbo.agencies a ON a.id=p.agency_id\r\nWHERE p.id=@id\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ));", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand command = new SqlCommand("SELECT COUNT(*) FROM dbo.agency_profiles p\r\nINNER JOIN dbo.agencies a ON a.id=p.agency_id\r\nWHERE p.id=@id\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ) OR " + IndividualAgencyMatch("@userId") + ");", connection))
 			{
 				command.Parameters.AddWithValue("@id", id.ToString());
 				AddScope(command, userId, role);
@@ -3489,7 +3527,7 @@ internal sealed partial class Database
 				await using SqlDataReader reader = await command.ExecuteReaderAsync(ct);
 				while (await reader.ReadAsync(ct))
 				{
-					audits.Add(new CompletedAudit(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetDouble(6), reader.GetDouble(7), reader.GetDouble(8), DateTime.SpecifyKind(reader.GetDateTime(9), DateTimeKind.Utc), Guid.Parse(reader.GetString(10)), reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetString(12), reader.IsDBNull(13) ? null : reader.GetString(13)));
+					audits.Add(new CompletedAudit(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), AuditCoordinate(reader, 6), AuditCoordinate(reader, 7), AuditCoordinate(reader, 8), DateTime.SpecifyKind(reader.GetDateTime(9), DateTimeKind.Utc), Guid.Parse(reader.GetString(10)), reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetString(12), reader.IsDBNull(13) ? null : reader.GetString(13)));
 				}
 			}
 			catch (SqlException value2)
@@ -3525,7 +3563,8 @@ internal sealed partial class Database
 			JsonElement answers;
 			string submittedByLogin;
 			AuditDetailRow auditDetailRow2;
-			await using (SqlCommand command = new SqlCommand("SELECT a.codigo,a.terminal,a.grupo,p.municipio,p.provincia,p.tipo_establecimiento,p.latitude,p.longitude,\r\n       p.accuracy_meters,p.submitted_at,p.observations,p.employee_name,p.employee_code,p.direccion,p.sector,p.structural_answers,\r\n       COALESCE(NULLIF(JSON_VALUE(p.submitted_by_context,'$.login'),''),\r\n                (SELECT TOP (1) NULLIF(u.email,'') FROM dbo.admin_users u WHERE CONVERT(nvarchar(80),u.id)=JSON_VALUE(p.submitted_by_context,'$.userId')),\r\n                (SELECT TOP (1) NULLIF(l.actor_email,'') FROM dbo.audit_log l WHERE l.entity_type='agency_profile' AND l.entity_id=p.id AND l.action='PROFILE_CREATED' ORDER BY l.created_at),\r\n                (SELECT TOP (1) NULLIF(u.email,'')\r\n                 FROM dbo.admin_user_groups ug INNER JOIN dbo.admin_users u ON u.id=ug.user_id\r\n                 WHERE ug.group_name=a.grupo AND u.role='GROUP_ADMIN' AND u.is_active=1\r\n                 ORDER BY u.display_name,u.email))\r\nFROM dbo.agencies a INNER JOIN dbo.agency_profiles p ON p.agency_id=a.id\r\nWHERE p.id=@id\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ));", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand command = new SqlCommand("SELECT a.codigo,a.terminal,a.grupo,p.municipio,p.provincia,p.tipo_establecimiento,p.latitude,p.longitude,\r\n       p.accuracy_meters,p.submitted_at,p.observations,p.employee_name,p.employee_code,p.direccion,p.sector,p.structural_answers,\r\n       COALESCE(NULLIF(JSON_VALUE(p.submitted_by_context,'$.login'),''),\r\n                (SELECT TOP (1) NULLIF(u.email,'') FROM dbo.admin_users u WHERE CONVERT(nvarchar(80),u.id)=JSON_VALUE(p.submitted_by_context,'$.userId')),\r\n                (SELECT TOP (1) NULLIF(l.actor_email,'') FROM dbo.audit_log l WHERE l.entity_type='agency_profile' AND l.entity_id=p.id AND l.action='PROFILE_CREATED' ORDER BY l.created_at),\r\n                (SELECT TOP (1) NULLIF(u.email,'')\r\n                 FROM dbo.admin_user_groups ug INNER JOIN dbo.admin_users u ON u.id=ug.user_id\r\n                 WHERE ug.group_name=a.grupo AND u.role='GROUP_ADMIN' AND u.is_active=1\r\n                 ORDER BY u.display_name,u.email))\r\nFROM dbo.agencies a INNER JOIN dbo.agency_profiles p ON p.agency_id=a.id\r\nWHERE p.id=@id\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ) OR " + IndividualAgencyMatch("@userId") + ");", connection))
 			{
 				command.Parameters.AddWithValue("@id", id.ToString());
 				AddScope(command, userId, role);
@@ -3543,9 +3582,9 @@ internal sealed partial class Database
 					municipio = reader.GetString(3);
 					provincia = reader.GetString(4);
 					type = reader.GetString(5);
-					latitude = reader.GetDouble(6);
-					longitude = reader.GetDouble(7);
-					accuracy = reader.GetDouble(8);
+					latitude = AuditCoordinate(reader, 6);
+					longitude = AuditCoordinate(reader, 7);
+					accuracy = AuditCoordinate(reader, 8);
 					submittedAt = DateTime.SpecifyKind(reader.GetDateTime(9), DateTimeKind.Utc);
 					observations = (reader.IsDBNull(10) ? null : reader.GetString(10));
 					employeeName = (reader.IsDBNull(11) ? "Sin nombre registrado" : reader.GetString(11));
@@ -3569,7 +3608,7 @@ internal sealed partial class Database
 				while (await reader.ReadAsync(ct))
 				{
 					string text = reader.GetString(0);
-					photos.Add(new AuditPhotoRow(text, $"/api/images/{id}/{text}", reader.GetDouble(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetDateTime(4)));
+					photos.Add(new AuditPhotoRow(text, $"/api/images/{id}/{text}", AuditCoordinate(reader, 1), AuditCoordinate(reader, 2), AuditCoordinate(reader, 3), reader.GetDateTime(4)));
 				}
 			}
 			result = new AuditDetailRow(codigo, terminal, grupo, municipio, provincia, type, latitude, longitude, accuracy, submittedAt, id, observations, employeeName, employeeCode, direccion, sector, answers, submittedByLogin, photos);
@@ -3764,8 +3803,22 @@ internal sealed partial class Database
 						throw new AgencyConflict();
 					}
 					Guid id = Guid.NewGuid();
+					if (body.SubmissionId is Guid submissionId)
+					{
+						var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"field-audit:{submittedByUserId}:{agency:D}:{submissionId:D}"));
+						id = new Guid(hash.AsSpan(0, 16));
+						await using var existing = new SqlCommand("SELECT COUNT(*) FROM dbo.agency_profiles WHERE id=@id AND agency_id=@agency", connection, transaction);
+						existing.Parameters.AddWithValue("@id", id.ToString());
+						existing.Parameters.AddWithValue("@agency", agency.ToString());
+						if ((int)(await existing.ExecuteScalarAsync(ct))! > 0)
+						{
+							await transaction.CommitAsync(ct);
+							return id;
+						}
+					}
 					Geo geolocation = body.Geolocation;
-					double? num = ((expectedLatitude.HasValue && expectedLongitude.HasValue) ? new double?(Haversine(geolocation.Latitude, geolocation.Longitude, expectedLatitude.Value, expectedLongitude.Value)) : ((double?)null));
+					double? num = geolocation is not null && expectedLatitude.HasValue && expectedLongitude.HasValue
+						? Haversine(geolocation.Latitude, geolocation.Longitude, expectedLatitude.Value, expectedLongitude.Value) : null;
 					string value = JsonSerializer.Serialize(new
 					{
 						id = id,
@@ -3785,12 +3838,12 @@ internal sealed partial class Database
 						insert.Parameters.AddWithValue("@provincia", body.Provincia.Trim());
 						insert.Parameters.AddWithValue("@tipo", body.TipoEstablecimiento);
 						insert.Parameters.AddWithValue("@otro", DBNull.Value);
-						insert.Parameters.AddWithValue("@lat", geolocation.Latitude);
-						insert.Parameters.AddWithValue("@lng", geolocation.Longitude);
-						insert.Parameters.AddWithValue("@accuracy", geolocation.AccuracyMeters);
+						insert.Parameters.Add("@lat", SqlDbType.Float).Value = (object?)geolocation?.Latitude ?? DBNull.Value;
+						insert.Parameters.Add("@lng", SqlDbType.Float).Value = (object?)geolocation?.Longitude ?? DBNull.Value;
+						insert.Parameters.Add("@accuracy", SqlDbType.Float).Value = (object?)geolocation?.AccuracyMeters ?? DBNull.Value;
 						insert.Parameters.AddWithValue("@distance", Db(num));
-						insert.Parameters.AddWithValue("@captured", geolocation.CapturedAt.Value.UtcDateTime);
-						insert.Parameters.AddWithValue("@source", geolocation.Source);
+						insert.Parameters.Add("@captured", SqlDbType.DateTime2).Value = (object?)geolocation?.CapturedAt?.UtcDateTime ?? DBNull.Value;
+						insert.Parameters.AddWithValue("@source", geolocation?.Source ?? "not_captured");
 						insert.Parameters.AddWithValue("@answers", JsonSerializer.Serialize(body.Answers, StorageJson));
 						insert.Parameters.AddWithValue("@observations", Db(string.IsNullOrWhiteSpace(body.Observations) ? null : body.Observations.Trim()));
 						insert.Parameters.AddWithValue("@context", JsonSerializer.Serialize(new
@@ -3934,6 +3987,8 @@ internal sealed partial class Database
 		}
 	}
 
+	private static double AuditCoordinate(SqlDataReader reader, int index) => reader.IsDBNull(index) ? 0 : reader.GetDouble(index);
+
 	public async Task<bool> PhotoMatchesProfile(Guid id, double lat, double lng, double accuracy, string photoType, CancellationToken ct)
 	{
 		bool result;
@@ -3946,7 +4001,7 @@ internal sealed partial class Database
 				bool flag;
 				await using (SqlDataReader reader = await command.ExecuteReaderAsync(ct))
 				{
-					flag = await reader.ReadAsync(ct) && FieldAuditGps.Matches(lat, lng, accuracy, reader.GetDouble(0), reader.GetDouble(1), reader.GetDouble(2), photoType is "frontal" or "operativa" or "entorno" ? 3000.0 : FieldAuditGps.MatchRadiusMeters);
+					flag = await reader.ReadAsync(ct) && FieldAuditGps.Matches(lat, lng, accuracy, AuditCoordinate(reader, 0), AuditCoordinate(reader, 1), AuditCoordinate(reader, 2), photoType is "frontal" or "operativa" or "entorno" ? 3000.0 : FieldAuditGps.MatchRadiusMeters);
 				}
 				flag2 = flag;
 			}
@@ -3955,21 +4010,59 @@ internal sealed partial class Database
 		return result;
 	}
 
-	public async Task AttachPhoto(Guid id, string type, byte[] data, string mime, double lat, double lng, double accuracy, DateTime captured, CancellationToken ct)
+	public async Task<bool> IsOwnScopedAudit(Guid id, string userId, bool noGps, CancellationToken ct)
+	{
+		await using var connection = await Open(ct);
+		await EnsureUserAgencyAssignments(connection, ct);
+		await using var command = new SqlCommand($"""
+			SELECT 1 FROM dbo.agency_profiles p JOIN dbo.agencies a ON a.id=p.agency_id
+			WHERE p.id=@id AND a.is_active=1 AND (@noGps=0 OR p.location_source='not_captured')
+			AND JSON_VALUE(p.submitted_by_context,'$.userId')=@userId
+			AND (EXISTS(SELECT 1 FROM dbo.admin_user_groups ug WHERE ug.user_id=@userId AND ug.group_name=a.grupo)
+			OR {IndividualAgencyMatch("@userId")});
+			""", connection);
+		command.Parameters.AddWithValue("@id", id.ToString());
+		command.Parameters.AddWithValue("@userId", userId);
+		command.Parameters.AddWithValue("@noGps", noGps);
+		return await command.ExecuteScalarAsync(ct) is not null;
+	}
+
+	public async Task AttachPhoto(Guid id, string type, byte[] data, string mime, double? lat, double? lng, double? accuracy, DateTime captured, CancellationToken ct, bool keepExisting = false)
 	{
 		await using SqlConnection connection = await Open(ct);
-		await using SqlCommand command = new SqlCommand("IF EXISTS(SELECT 1 FROM dbo.audit_photos WHERE profile_id=@id AND photo_type=@type)\r\n    UPDATE dbo.audit_photos SET photo_data=@data,content_type=@mime,latitude=@lat,longitude=@lng,accuracy_meters=@accuracy,captured_at=@captured,created_at=SYSUTCDATETIME() WHERE profile_id=@id AND photo_type=@type;\r\nELSE\r\n    INSERT INTO dbo.audit_photos(id,profile_id,photo_type,photo_data,content_type,latitude,longitude,accuracy_meters,captured_at)\r\n    VALUES(@photoId,@id,@type,@data,@mime,@lat,@lng,@accuracy,@captured);", connection);
+		await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+		if (keepExisting)
+		{
+			await using var check = new SqlCommand("SELECT 1 FROM dbo.audit_photos WITH (UPDLOCK,HOLDLOCK) WHERE profile_id=@id AND photo_type=@type", connection, transaction);
+			check.Parameters.AddWithValue("@id", id.ToString());
+			check.Parameters.AddWithValue("@type", type);
+			if (await check.ExecuteScalarAsync(ct) is not null)
+			{
+				await transaction.CommitAsync(ct);
+				return;
+			}
+		}
+		await using SqlCommand command = new SqlCommand("""
+			IF EXISTS(SELECT 1 FROM dbo.audit_photos WITH (UPDLOCK,HOLDLOCK) WHERE profile_id=@id AND photo_type=@type)
+			BEGIN
+			    IF @keepExisting=0 UPDATE dbo.audit_photos SET photo_data=@data,content_type=@mime,latitude=@lat,longitude=@lng,accuracy_meters=@accuracy,captured_at=@captured,created_at=SYSUTCDATETIME() WHERE profile_id=@id AND photo_type=@type;
+			END
+			ELSE INSERT INTO dbo.audit_photos(id,profile_id,photo_type,photo_data,content_type,latitude,longitude,accuracy_meters,captured_at)
+			VALUES(@photoId,@id,@type,@data,@mime,@lat,@lng,@accuracy,@captured);
+			""", connection, transaction);
 		command.Parameters.AddWithValue("@photoId", Guid.NewGuid().ToString());
 		command.Parameters.AddWithValue("@id", id.ToString());
 		command.Parameters.AddWithValue("@type", type);
 		SqlParameterCollection parameters = command.Parameters;
-		parameters.AddWithValue("@data", await StorageFiles.Store(data, "photo", ct));
+		parameters.AddWithValue("@data", await StorageFiles.Store(data, keepExisting ? "field-audit-photo" : "photo", ct));
 		command.Parameters.AddWithValue("@mime", mime);
-		command.Parameters.AddWithValue("@lat", lat);
-		command.Parameters.AddWithValue("@lng", lng);
-		command.Parameters.AddWithValue("@accuracy", accuracy);
+		command.Parameters.Add("@lat", SqlDbType.Float).Value = (object?)lat ?? DBNull.Value;
+		command.Parameters.Add("@lng", SqlDbType.Float).Value = (object?)lng ?? DBNull.Value;
+		command.Parameters.Add("@accuracy", SqlDbType.Float).Value = (object?)accuracy ?? DBNull.Value;
+		command.Parameters.AddWithValue("@keepExisting", keepExisting);
 		command.Parameters.AddWithValue("@captured", captured);
 		await command.ExecuteNonQueryAsync(ct);
+		await transaction.CommitAsync(ct);
 	}
 
 	public async Task<(byte[] Data, string Mime)?> Photo(Guid id, CancellationToken ct)
@@ -4023,9 +4116,11 @@ internal sealed partial class Database
 			await EnsureTicketWorkflowSchema(connection, ct);
 			await EnsureAgencyDirectorySchema(connection, ct);
 			List<TicketAgencyRow> list2;
-			await using (SqlCommand command = new SqlCommand("SELECT a.id,a.codigo,a.terminal,a.grupo,\r\n       COALESCE(p.direccion,a.directory_direccion),COALESCE(p.sector,a.directory_sector),\r\n       COALESCE(p.municipio,a.directory_municipio),COALESCE(p.provincia,a.directory_provincia),\r\n       COALESCE(p.latitude,a.expected_latitude),COALESCE(p.longitude,a.expected_longitude),a.region\r\nFROM dbo.agencies a\r\nLEFT JOIN dbo.agency_profiles p ON p.agency_id=a.id\r\nWHERE a.is_active=1\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ))\r\nORDER BY a.grupo,a.terminal;", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand command = new SqlCommand("SELECT a.id,a.codigo,a.terminal,a.grupo,\r\n       COALESCE(p.direccion,a.directory_direccion),COALESCE(p.sector,a.directory_sector),\r\n       COALESCE(p.municipio,a.directory_municipio),COALESCE(p.provincia,a.directory_provincia),\r\n       COALESCE(p.latitude,a.expected_latitude),COALESCE(p.longitude,a.expected_longitude),a.region\r\nFROM dbo.agencies a\r\nLEFT JOIN dbo.agency_profiles p ON p.agency_id=a.id\r\nWHERE a.is_active=1\r\n  AND " + AgencySelectionScope("@userId", "@groupSupervisor") + "\r\nORDER BY a.grupo,a.terminal;", connection))
 			{
-				AddScope(command, userId, role);
+				command.Parameters.AddWithValue("@groupSupervisor", (role == "GroupAdministrator") ? 1 : 0);
+				command.Parameters.AddWithValue("@userId", userId);
 				List<TicketAgencyRow> list;
 				await using (SqlDataReader reader = await command.ExecuteReaderAsync(ct))
 				{
@@ -4054,9 +4149,11 @@ internal sealed partial class Database
 		{
 			await EnsureTicketWorkflowSchema(connection, ct);
 			TicketAgencyCatalogStats ticketAgencyCatalogStats2;
-			await using (SqlCommand command = new SqlCommand("SELECT COUNT_BIG(*),COALESCE(SUM(CASE WHEN TRY_CONVERT(uniqueidentifier,a.id) IS NULL THEN 1 ELSE 0 END),0)\r\nFROM dbo.agencies a\r\nWHERE a.is_active=1\r\n  AND (@scoped=0 OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_user_groups ug\r\n        WHERE ug.user_id=@userId AND ug.group_name=a.grupo\r\n  ));", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand command = new SqlCommand("SELECT COUNT_BIG(*),COALESCE(SUM(CASE WHEN TRY_CONVERT(uniqueidentifier,a.id) IS NULL THEN 1 ELSE 0 END),0)\r\nFROM dbo.agencies a\r\nWHERE a.is_active=1\r\n  AND " + AgencySelectionScope("@userId", "@groupSupervisor") + ";", connection))
 			{
-				AddScope(command, userId, role);
+				command.Parameters.AddWithValue("@groupSupervisor", (role == "GroupAdministrator") ? 1 : 0);
+				command.Parameters.AddWithValue("@userId", userId);
 				TicketAgencyCatalogStats ticketAgencyCatalogStats;
 				await using (SqlDataReader reader = await command.ExecuteReaderAsync(ct))
 				{
@@ -4197,8 +4294,9 @@ internal sealed partial class Database
 		await using (SqlConnection connection = await Open(ct))
 		{
 			await EnsureTicketWorkflowSchema(connection, ct);
+			await NormalizeTicketAssigneeAliases(connection, ct);
 			List<SupportTicketRow> list5;
-			await using (SqlCommand command = new SqlCommand("DECLARE @visible TABLE(id uniqueidentifier NOT NULL PRIMARY KEY);\r\nINSERT INTO @visible(id)\r\nSELECT t.id\r\nFROM dbo.support_tickets t\r\nINNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nOUTER APPLY (SELECT CASE WHEN\r\n    t.assigned_technician_id=@userId\r\n    OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n    OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(@userEmail)))\r\n    OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(@userEmail)),CHARINDEX('@',LTRIM(RTRIM(@userEmail))+'@')-1))\r\n    OR EXISTS(SELECT 1 FROM dbo.admin_users assigned_user WHERE CONVERT(nvarchar(80),assigned_user.id)=LTRIM(RTRIM(t.assigned_technician_id)) AND LOWER(LTRIM(RTRIM(assigned_user.email)))=LOWER(LTRIM(RTRIM(@userEmail))))\r\n    THEN 1 ELSE 0 END AS is_current) assignment\r\n-- Las expresiones históricas se conservan como referencia de compatibilidad:\r\n-- @groupSupervisor=1 AND (t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)))\r\n-- @supportTeam='TECHNICIANS' AND (t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)))\r\nWHERE (@ticketId IS NULL OR t.id=@ticketId) AND (\r\n  @administrator=1\r\n  OR (@administrativeRequester=1 AND t.created_by_user_id=@userId)\r\n  OR (@supportTeam='WAREHOUSE' AND t.created_by_user_id=@userId)\r\n  OR (@areaManager=1 AND @supportTeam='WAREHOUSE' AND EXISTS(SELECT 1 FROM dbo.admin_users creator WHERE CONVERT(nvarchar(80),creator.id)=t.created_by_user_id AND (creator.role='WAREHOUSE' OR creator.support_team='WAREHOUSE')))\r\n  OR (@groupSupervisor=1 AND (assignment.is_current=1 OR t.created_by_user_id=@userId))\r\n  OR (@supportDepartment<>'' AND (\r\n        (@supportTeam='CALL_CENTER' AND (\r\n            (t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER')\r\n            OR (t.ticket_type='INTERNAL' AND EXISTS(SELECT 1 FROM dbo.support_ticket_history cc\r\n                WHERE cc.ticket_id=t.id AND cc.from_team='CALL_CENTER' AND (\r\n                    (cc.action='ESCALATED' AND cc.to_team='TECHNICAL_FAILURE')\r\n                    OR (cc.action='ESCALATED_TO_SUPERVISOR' AND cc.to_team='TECHNICIANS'))))\r\n        ))\r\n        OR (@supportTeam='TECHNICIANS' AND assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n        OR (@supportTeam='TECHNICAL_FAILURE' AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND t.assigned_department='TECHNOLOGY' AND t.assigned_team IN('TECHNICAL_FAILURE','TECHNICIANS'))\r\n        ))\r\n        OR (@supportTeam NOT IN('CALL_CENTER','TECHNICAL_FAILURE','TECHNICIANS') AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND (\r\n                (t.assigned_department=@supportDepartment AND (@supportTeam='' OR t.assigned_team=@supportTeam))\r\n                OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@supportDepartment)\r\n            ))\r\n        ))\r\n     ))) OPTION(RECOMPILE);\r\n\r\nSELECT t.id,t.ticket_number,a.codigo,a.terminal,a.grupo,t.category,t.assigned_department,t.priority,t.status,\r\n       t.subject,t.description,t.resolution,t.created_by_name,t.created_by_username,\r\n       t.created_at,t.updated_at,t.closed_at,t.is_automatic,ISNULL(t.ticket_type,'SUPPORT'),t.assigned_technician_id,u.display_name,\r\n       COALESCE(p.direccion,a.directory_direccion),COALESCE(p.sector,a.directory_sector),\r\n       COALESCE(p.municipio,a.directory_municipio),COALESCE(p.provincia,a.directory_provincia),\r\n       COALESCE(p.latitude,a.expected_latitude),COALESCE(p.longitude,a.expected_longitude),\r\n       CASE WHEN t.assigned_department='TECHNOLOGY' AND COALESCE(ru.support_team,u.support_team) IN('CALL_CENTER','TECHNICAL_FAILURE','TECHNICIANS')\r\n            THEN COALESCE(ru.support_team,u.support_team) ELSE t.assigned_team END,\r\n        COALESCE(t.resolved_by_name,ru.display_name,CASE WHEN t.status IN('RESOLVED','CLOSED') THEN u.display_name END),\r\n        CAST(CASE WHEN\r\n            LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n            OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(@userEmail)))\r\n            OR (NULLIF(LTRIM(RTRIM(@userEmail)),'') IS NOT NULL AND LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(@userEmail)),CHARINDEX('@',LTRIM(RTRIM(@userEmail))+'@')-1)))\r\n            OR EXISTS(SELECT 1 FROM dbo.admin_users assigned_user WHERE CONVERT(nvarchar(80),assigned_user.id)=LTRIM(RTRIM(t.assigned_technician_id)) AND LOWER(LTRIM(RTRIM(assigned_user.email)))=LOWER(LTRIM(RTRIM(@userEmail))))\r\n        THEN 1 ELSE 0 END AS bit),\r\n        CAST(CASE WHEN t.created_by_user_id=@userId THEN 1 ELSE 0 END AS bit)\r\nFROM @visible v\r\nINNER JOIN dbo.support_tickets t ON t.id=v.id\r\nINNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nLEFT JOIN dbo.agency_profiles p ON p.agency_id=a.id\r\nLEFT JOIN dbo.admin_users u ON CONVERT(nvarchar(80),u.id)=t.assigned_technician_id\r\nLEFT JOIN dbo.admin_users ru ON CONVERT(nvarchar(80),ru.id)=t.resolved_by_user_id\r\nORDER BY CASE t.status WHEN 'OPEN' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'PENDING' THEN 3 WHEN 'RESOLVED' THEN 4 ELSE 5 END,\r\n         CASE t.priority WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,t.created_at DESC;\r\n\r\nSELECT h.ticket_id,h.id,h.action,h.from_department,h.to_department,h.from_team,h.to_team,h.actor_name,h.comment,h.created_at\r\nFROM dbo.support_ticket_history h INNER JOIN @visible v ON v.id=h.ticket_id ORDER BY h.created_at,h.id;\r\nSELECT s.ticket_id,s.department_code FROM dbo.support_ticket_shares s INNER JOIN @visible v ON v.id=s.ticket_id ORDER BY s.department_code;\r\nSELECT e.ticket_id,e.id,e.file_name,e.content_type,e.captured_at,e.latitude,e.longitude,e.accuracy_meters,e.location_captured_at FROM dbo.support_ticket_evidence e INNER JOIN @visible v ON v.id=e.ticket_id ORDER BY e.captured_at,e.id;", connection))
+			await using (SqlCommand command = new SqlCommand("DECLARE @visible TABLE(id uniqueidentifier NOT NULL PRIMARY KEY);\r\nINSERT INTO @visible(id)\r\nSELECT t.id\r\nFROM dbo.support_tickets t\r\nINNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nOUTER APPLY (SELECT CASE WHEN\r\n    t.assigned_technician_id=@userId\r\n    OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n    OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(@userEmail)))\r\n    OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(@userEmail)),CHARINDEX('@',LTRIM(RTRIM(@userEmail))+'@')-1))\r\n    OR EXISTS(SELECT 1 FROM dbo.admin_users assigned_user WHERE CONVERT(nvarchar(80),assigned_user.id)=LTRIM(RTRIM(t.assigned_technician_id)) AND LOWER(LTRIM(RTRIM(assigned_user.email)))=LOWER(LTRIM(RTRIM(@userEmail))))\r\n    THEN 1 ELSE 0 END AS is_current) assignment\r\n-- Las expresiones históricas se conservan como referencia de compatibilidad:\r\n-- @groupSupervisor=1 AND (t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)))\r\n-- @supportTeam='TECHNICIANS' AND (t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)))\r\nWHERE (@ticketId IS NULL OR t.id=@ticketId) AND (\r\n  @administrator=1\r\n  OR (@administrativeRequester=1 AND t.created_by_user_id=@userId)\r\n  OR (@supportTeam='WAREHOUSE' AND t.created_by_user_id=@userId)\r\n  OR (@areaManager=1 AND @supportTeam='WAREHOUSE' AND EXISTS(SELECT 1 FROM dbo.admin_users creator WHERE CONVERT(nvarchar(80),creator.id)=t.created_by_user_id AND (creator.role='WAREHOUSE' OR creator.support_team='WAREHOUSE')))\r\n  OR (@groupSupervisor=1 AND (assignment.is_current=1 OR t.created_by_user_id=@userId))\r\n  OR (@supportDepartment<>'' AND (\r\n        (@supportTeam='CALL_CENTER' AND @canAssign=0 AND assignment.is_current=1 AND t.assigned_department='TECHNOLOGY')\r\n        OR (@supportTeam='CALL_CENTER' AND @canAssign=1 AND (\r\n            (t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER')\r\n            OR (t.ticket_type='INTERNAL' AND EXISTS(SELECT 1 FROM dbo.support_ticket_history cc\r\n                WHERE cc.ticket_id=t.id AND cc.from_team='CALL_CENTER' AND (\r\n                    (cc.action='ESCALATED' AND cc.to_team='TECHNICAL_FAILURE')\r\n                    OR (cc.action='ESCALATED_TO_SUPERVISOR' AND cc.to_team='TECHNICIANS'))))\r\n        ))\r\n        OR (@supportTeam='TECHNICIANS' AND assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n        OR (@supportTeam='TECHNICAL_FAILURE' AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND t.assigned_department='TECHNOLOGY' AND t.assigned_team IN('TECHNICAL_FAILURE','TECHNICIANS'))\r\n        ))\r\n        OR (@supportTeam NOT IN('CALL_CENTER','TECHNICAL_FAILURE','TECHNICIANS') AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND (\r\n                (t.assigned_department=@supportDepartment AND (@supportTeam='' OR t.assigned_team=@supportTeam))\r\n                OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@supportDepartment)\r\n            ))\r\n        ))\r\n     ))) OPTION(RECOMPILE);\r\n\r\nSELECT t.id,t.ticket_number,a.codigo,a.terminal,a.grupo,t.category,t.assigned_department,t.priority,t.status,\r\n       t.subject,t.description,t.resolution,t.created_by_name,t.created_by_username,\r\n       t.created_at,t.updated_at,t.closed_at,t.is_automatic,ISNULL(t.ticket_type,'SUPPORT'),t.assigned_technician_id,u.display_name,\r\n       COALESCE(p.direccion,a.directory_direccion),COALESCE(p.sector,a.directory_sector),\r\n       COALESCE(p.municipio,a.directory_municipio),COALESCE(p.provincia,a.directory_provincia),\r\n       COALESCE(p.latitude,a.expected_latitude),COALESCE(p.longitude,a.expected_longitude),\r\n       CASE WHEN t.assigned_department='TECHNOLOGY' AND COALESCE(ru.support_team,u.support_team) IN('CALL_CENTER','TECHNICAL_FAILURE','TECHNICIANS')\r\n            THEN COALESCE(ru.support_team,u.support_team) ELSE t.assigned_team END,\r\n        COALESCE(t.resolved_by_name,ru.display_name,CASE WHEN t.status IN('RESOLVED','CLOSED') THEN u.display_name END),\r\n        CAST(CASE WHEN\r\n            LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n            OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(@userEmail)))\r\n            OR (NULLIF(LTRIM(RTRIM(@userEmail)),'') IS NOT NULL AND LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(@userEmail)),CHARINDEX('@',LTRIM(RTRIM(@userEmail))+'@')-1)))\r\n            OR EXISTS(SELECT 1 FROM dbo.admin_users assigned_user WHERE CONVERT(nvarchar(80),assigned_user.id)=LTRIM(RTRIM(t.assigned_technician_id)) AND LOWER(LTRIM(RTRIM(assigned_user.email)))=LOWER(LTRIM(RTRIM(@userEmail))))\r\n        THEN 1 ELSE 0 END AS bit),\r\n        CAST(CASE WHEN t.created_by_user_id=@userId THEN 1 ELSE 0 END AS bit)\r\nFROM @visible v\r\nINNER JOIN dbo.support_tickets t ON t.id=v.id\r\nINNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nLEFT JOIN dbo.agency_profiles p ON p.agency_id=a.id\r\nLEFT JOIN dbo.admin_users u ON CONVERT(nvarchar(80),u.id)=t.assigned_technician_id\r\nLEFT JOIN dbo.admin_users ru ON CONVERT(nvarchar(80),ru.id)=t.resolved_by_user_id\r\nORDER BY CASE t.status WHEN 'OPEN' THEN 1 WHEN 'IN_PROGRESS' THEN 2 WHEN 'PENDING' THEN 3 WHEN 'RESOLVED' THEN 4 ELSE 5 END,\r\n         CASE t.priority WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,t.created_at DESC;\r\n\r\nSELECT h.ticket_id,h.id,h.action,h.from_department,h.to_department,h.from_team,h.to_team,h.actor_name,h.comment,h.created_at\r\nFROM dbo.support_ticket_history h INNER JOIN @visible v ON v.id=h.ticket_id ORDER BY h.created_at,h.id;\r\nSELECT s.ticket_id,s.department_code FROM dbo.support_ticket_shares s INNER JOIN @visible v ON v.id=s.ticket_id ORDER BY s.department_code;\r\nSELECT e.ticket_id,e.id,e.file_name,e.content_type,e.captured_at,e.latitude,e.longitude,e.accuracy_meters,e.location_captured_at FROM dbo.support_ticket_evidence e INNER JOIN @visible v ON v.id=e.ticket_id ORDER BY e.captured_at,e.id;", connection))
 			{
 				command.Parameters.AddWithValue("@administrator", (role == "Administrator") ? 1 : 0);
 				command.Parameters.Add("@ticketId", SqlDbType.UniqueIdentifier).Value = ((object)onlyTicketId) ?? DBNull.Value;
@@ -4284,7 +4382,8 @@ internal sealed partial class Database
 		{
 			await EnsureTicketWorkflowSchema(connection, ct);
 			SupportTicketRow supportTicketRow;
-			await using (SqlCommand access = new SqlCommand("SELECT COUNT(*) FROM dbo.agencies a\r\nWHERE a.id=@agency AND a.is_active=1\r\n  AND (@scoped=0 OR EXISTS(SELECT 1 FROM dbo.admin_user_groups ug WHERE ug.user_id=@userId AND ug.group_name=a.grupo));", connection))
+			await EnsureUserAgencyAssignments(connection, ct);
+			await using (SqlCommand access = new SqlCommand("SELECT COUNT(*) FROM dbo.agencies a\r\nWHERE a.id=@agency AND a.is_active=1\r\n  AND " + AgencySelectionScope("@userId", "@scoped") + ";", connection))
 			{
 				access.Parameters.AddWithValue("@agency", body.AgencyId.Value.ToString());
 				AddScope(access, userId, role);
@@ -4344,7 +4443,7 @@ internal sealed partial class Database
 			return true;
 		}
 		bool result;
-		await using (SqlCommand command = new SqlCommand("SELECT COUNT(*) FROM dbo.admin_users u\r\nWHERE CONVERT(nvarchar(80),u.id)=@technician AND u.is_active=1 AND (\r\n    (u.role=@departmentRole AND (u.role<>'DEPARTMENT' OR u.support_team=@department) AND (\r\n        (@department='TECHNOLOGY' AND (\r\n            (@team='CALL_CENTER' AND u.support_team='CALL_CENTER')\r\n            OR (@team='TECHNICAL_FAILURE' AND u.support_team='TECHNICAL_FAILURE')\r\n            OR (@team='TECHNICAL_FAILURE' AND (u.support_team='TECHNICIANS' OR (ISNULL(u.support_team,'')='' AND JSON_VALUE(u.permissions_json,'$.canResolveTickets')='true' AND ISNULL(JSON_VALUE(u.permissions_json,'$.canAssignTickets'),'false')<>'true')))\r\n            OR (@team='TECHNICIANS' AND (u.support_team='TECHNICIANS' OR u.support_team IS NULL))\r\n        ))\r\n        OR (@department<>'TECHNOLOGY' AND (u.support_team='TECHNICIANS' OR\r\n            (u.role='GENERAL_SERVICES' AND (u.support_team='WORKSHOP' OR JSON_VALUE(u.permissions_json,'$.canAssignTickets')='false')) OR (\r\n            JSON_VALUE(u.permissions_json,'$.canResolveTickets')='true'\r\n            AND ISNULL(JSON_VALUE(u.permissions_json,'$.canAssignTickets'),'false')<>'true'\r\n        )))\r\n    ))\r\n    OR u.role='GROUP_ADMIN'\r\n);", connection, transaction))
+		await using (SqlCommand command = new SqlCommand("SELECT COUNT(*) FROM dbo.admin_users u\r\nWHERE CONVERT(nvarchar(80),u.id)=@technician AND u.is_active=1 AND (\r\n    (u.role=@departmentRole AND (u.role<>'DEPARTMENT' OR u.support_team=@department) AND (\r\n        (@department='TECHNOLOGY' AND (\r\n            (@team='CALL_CENTER' AND u.support_team='CALL_CENTER')\r\n            OR (@team='TECHNICAL_FAILURE' AND u.support_team='TECHNICAL_FAILURE')\r\n            OR (@team='TECHNICAL_FAILURE' AND (u.support_team='TECHNICIANS' OR (ISNULL(u.support_team,'')='' AND JSON_VALUE(u.permissions_json,'$.canResolveTickets')='true' AND ISNULL(JSON_VALUE(u.permissions_json,'$.canAssignTickets'),'false')<>'true')))\r\n            OR (@team='TECHNICIANS' AND (u.support_team='TECHNICIANS' OR u.support_team IS NULL))\r\n            OR (@team IN('TECHNICAL_FAILURE','TECHNICIANS') AND u.support_team='WORKSHOP' AND JSON_VALUE(u.permissions_json,'$.\"profile:TECHNICIAN\"')='true')\r\n        ))\r\n        OR (@department<>'TECHNOLOGY' AND (u.support_team='TECHNICIANS' OR\r\n            (u.role='GENERAL_SERVICES' AND (u.support_team='WORKSHOP' OR JSON_VALUE(u.permissions_json,'$.canAssignTickets')='false')) OR (\r\n            JSON_VALUE(u.permissions_json,'$.canResolveTickets')='true'\r\n            AND ISNULL(JSON_VALUE(u.permissions_json,'$.canAssignTickets'),'false')<>'true'\r\n        )))\r\n    ))\r\n    OR u.role='GROUP_ADMIN'\r\n);", connection, transaction))
 		{
 			command.Parameters.AddWithValue("@technician", technicianId);
 			command.Parameters.AddWithValue("@department", department);
@@ -4357,9 +4456,10 @@ internal sealed partial class Database
 		return result;
 	}
 
-	private static async Task AddTicketHistory(SqlConnection connection, SqlTransaction transaction, Guid ticketId, string action, string? fromDepartment, string? toDepartment, string? fromTeam, string? toTeam, string userId, string actorName, string? comment, CancellationToken ct)
+	private static async Task AddTicketHistory(SqlConnection connection, SqlTransaction transaction, Guid ticketId, string action, string? fromDepartment, string? toDepartment, string? fromTeam, string? toTeam, string userId, string actorName, string? comment, CancellationToken ct, Guid? eventId = null)
 	{
-		await using SqlCommand command = new SqlCommand("INSERT INTO dbo.support_ticket_history(ticket_id,action,from_department,to_department,from_team,to_team,actor_user_id,actor_name,comment,created_at) VALUES(@ticket,@action,@fromDepartment,@toDepartment,@fromTeam,@toTeam,@userId,@actor,@comment,SYSUTCDATETIME());", connection, transaction);
+		await using SqlCommand command = new SqlCommand("INSERT INTO dbo.support_ticket_history(id,ticket_id,action,from_department,to_department,from_team,to_team,actor_user_id,actor_name,comment,created_at) VALUES(COALESCE(@eventId,NEWID()),@ticket,@action,@fromDepartment,@toDepartment,@fromTeam,@toTeam,@userId,@actor,@comment,SYSUTCDATETIME());", connection, transaction);
+		command.Parameters.Add("@eventId", SqlDbType.UniqueIdentifier).Value = Db(eventId);
 		command.Parameters.AddWithValue("@ticket", ticketId);
 		command.Parameters.AddWithValue("@action", action);
 		command.Parameters.AddWithValue("@fromDepartment", Db(fromDepartment));
@@ -4405,7 +4505,7 @@ internal sealed partial class Database
 			supportTeam = null;
 		}
 		bool result;
-		await using (SqlCommand command = new SqlCommand("SELECT COUNT(*)\r\nFROM dbo.support_tickets t INNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nOUTER APPLY (SELECT CASE WHEN\r\n    t.assigned_technician_id=@userId\r\n    OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n    OR EXISTS(SELECT 1 FROM dbo.admin_users actor_account WHERE CONVERT(nvarchar(80),actor_account.id)=@userId AND (LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(actor_account.email))) OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(actor_account.email)),CHARINDEX('@',LTRIM(RTRIM(actor_account.email))+'@')-1))))\r\n    OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_users assigned_account\r\n        INNER JOIN dbo.admin_users actor_account ON CONVERT(nvarchar(80),actor_account.id)=@userId\r\n        WHERE CONVERT(nvarchar(80),assigned_account.id)=LTRIM(RTRIM(t.assigned_technician_id))\r\n          AND LOWER(LTRIM(RTRIM(assigned_account.email)))=LOWER(LTRIM(RTRIM(actor_account.email)))\r\n    )\r\n    THEN 1 ELSE 0 END AS is_current) assignment\r\n-- Compatibilidad con asignaciones históricas:\r\n-- t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\nWHERE t.id=@ticket AND (\r\n    @administrator=1\r\n    OR (@groupSupervisor=1 AND assignment.is_current=1)\r\n    OR (@supportDepartment<>'' AND (\r\n        (@supportTeam='CALL_CENTER' AND t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER')\r\n        OR (@supportTeam='TECHNICAL_FAILURE' AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND t.assigned_department='TECHNOLOGY' AND t.assigned_team IN('TECHNICAL_FAILURE','TECHNICIANS'))\r\n        ))\r\n        OR (@supportTeam NOT IN('CALL_CENTER','TECHNICAL_FAILURE') AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND (\r\n                (t.assigned_department=@supportDepartment AND (@supportTeam='' OR t.assigned_team=@supportTeam))\r\n                OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@supportDepartment)\r\n            ))\r\n        ))\r\n    ))\r\n);", connection, transaction))
+		await using (SqlCommand command = new SqlCommand("SELECT COUNT(*)\r\nFROM dbo.support_tickets t INNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nOUTER APPLY (SELECT CASE WHEN\r\n    t.assigned_technician_id=@userId\r\n    OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n    OR EXISTS(SELECT 1 FROM dbo.admin_users actor_account WHERE CONVERT(nvarchar(80),actor_account.id)=@userId AND (LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(actor_account.email))) OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(actor_account.email)),CHARINDEX('@',LTRIM(RTRIM(actor_account.email))+'@')-1))))\r\n    OR EXISTS(\r\n        SELECT 1 FROM dbo.admin_users assigned_account\r\n        INNER JOIN dbo.admin_users actor_account ON CONVERT(nvarchar(80),actor_account.id)=@userId\r\n        WHERE CONVERT(nvarchar(80),assigned_account.id)=LTRIM(RTRIM(t.assigned_technician_id))\r\n          AND LOWER(LTRIM(RTRIM(assigned_account.email)))=LOWER(LTRIM(RTRIM(actor_account.email)))\r\n    )\r\n    THEN 1 ELSE 0 END AS is_current) assignment\r\n-- Compatibilidad con asignaciones históricas:\r\n-- t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\nWHERE t.id=@ticket AND (\r\n    @administrator=1\r\n    OR (@groupSupervisor=1 AND assignment.is_current=1)\r\n    OR (@supportDepartment<>'' AND (\r\n        (@supportTeam='CALL_CENTER' AND t.assigned_department='TECHNOLOGY' AND (assignment.is_current=1 OR (@canAssign=1 AND t.assigned_team='CALL_CENTER')))\r\n        OR (@supportTeam='TECHNICAL_FAILURE' AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND t.assigned_department='TECHNOLOGY' AND t.assigned_team IN('TECHNICAL_FAILURE','TECHNICIANS'))\r\n        ))\r\n        OR (@supportTeam NOT IN('CALL_CENTER','TECHNICAL_FAILURE') AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@supportDepartment)\r\n            OR (@canAssign=1 AND (\r\n                (t.assigned_department=@supportDepartment AND (@supportTeam='' OR t.assigned_team=@supportTeam))\r\n                OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@supportDepartment)\r\n            ))\r\n        ))\r\n    ))\r\n);", connection, transaction))
 		{
 			command.Parameters.AddWithValue("@ticket", ticketId);
 			command.Parameters.AddWithValue("@userId", userId);
@@ -4537,6 +4637,7 @@ internal sealed partial class Database
 			await EnsureTicketWorkflowSchema(connection, ct);
 			await EnsureUserPermissionSchema(connection, ct);
 			string ticketType = ((body.TicketType == "INTERNAL") ? "INTERNAL" : "SUPPORT");
+			if (body.AgencyId.HasValue) await EnsureUserAgencyAssignments(connection, ct);
 			string department = body.AssignedDepartment.Trim().ToUpperInvariant();
 			string team = ((!(department == "TECHNOLOGY")) ? null : body.AssignedTeam?.Trim().ToUpperInvariant());
 			string priority = ((department == "TECHNOLOGY" && string.Equals(body.Category?.Trim(), "CPU_FAILURE", StringComparison.OrdinalIgnoreCase)) ? "CRITICAL" : body.Priority.Trim().ToUpperInvariant());
@@ -4619,7 +4720,7 @@ internal sealed partial class Database
 					{
 						string agencyGroup;
 						SupportTicketRow supportTicketRow;
-						await using (SqlCommand access = new SqlCommand("SELECT TOP(1)a.grupo FROM dbo.agencies a\r\nWHERE a.id=@agency AND a.is_active=1\r\n  AND (@scoped=0 OR EXISTS(SELECT 1 FROM dbo.admin_user_groups ug WHERE ug.user_id=@userId AND ug.group_name=a.grupo));", connection, transaction))
+						await using (SqlCommand access = new SqlCommand("SELECT TOP(1)a.grupo FROM dbo.agencies a\r\nWHERE a.id=@agency AND a.is_active=1\r\n  AND " + AgencySelectionScope("@userId", "@scoped") + ";", connection, transaction))
 						{
 							access.Parameters.AddWithValue("@agency", body.AgencyId.Value.ToString());
 							access.Parameters.AddWithValue("@scoped", (role == "GroupAdministrator") ? 1 : 0);
@@ -5388,7 +5489,7 @@ internal sealed partial class Database
 		return result;
 	}
 
-	public async Task<TicketActionResult> ResolveTicket(Guid id, string status, string resolution, List<TicketEvidenceUpload> evidence, string userId, string role, string actorName, string? supportTeam, bool canAssignTickets, bool canResolveTickets, CancellationToken ct)
+	public async Task<TicketActionResult> ResolveTicket(Guid id, string status, string resolution, List<TicketEvidenceUpload> evidence, string userId, string role, string actorName, string? supportTeam, bool canAssignTickets, bool canResolveTickets, CancellationToken ct, Guid? submissionId = null, bool hasTechnicianProfile = false)
 	{
 		if (DepartmentAccounts.IsSupportScope(role))
 		{
@@ -5398,6 +5499,14 @@ internal sealed partial class Database
 		{
 			return new TicketActionResult(Ok: false, "FORBIDDEN", "Tu perfil no tiene permiso para resolver tickets.");
 		}
+		bool personalTechnician = hasTechnicianProfile && (role is "Technology" or "GeneralServices" or "HumanResources" || DepartmentAccounts.IsSupportScope(role)) ||
+			role == "Technology" && (supportTeam == "TECHNICIANS" ||
+			(supportTeam is null or "" or "TECHNICAL_FAILURE") && !canAssignTickets) ||
+			(role is "GeneralServices" or "HumanResources") && !canAssignTickets;
+		if (submissionId.HasValue && !personalTechnician)
+			return new TicketActionResult(false, "FORBIDDEN", "La resolución sin conexión está disponible para técnicos asignados.");
+		Guid? resolutionEventId = submissionId is Guid key ? new Guid(System.Security.Cryptography.SHA256.HashData(
+			Encoding.UTF8.GetBytes($"ticket-resolution:{userId}:{id:D}:{key:D}")).AsSpan(0, 16)) : null;
 		TicketActionResult result;
 		await using (SqlConnection connection = await Open(ct))
 		{
@@ -5408,6 +5517,18 @@ internal sealed partial class Database
 				try
 				{
 					TicketWorkflowState state = await LoadTicketState(connection, transaction, id, ct);
+					if (state is not null && resolutionEventId is Guid eventId)
+					{
+						await using var receipt = new SqlCommand("SELECT 1 FROM dbo.support_ticket_history WHERE id=@id AND ticket_id=@ticket AND actor_user_id=@actor AND action IN('RESOLVED','CLOSED');", connection, transaction);
+						receipt.Parameters.AddWithValue("@id", eventId);
+						receipt.Parameters.AddWithValue("@ticket", id);
+						receipt.Parameters.AddWithValue("@actor", userId);
+						if (await receipt.ExecuteScalarAsync(ct) is not null)
+						{
+							await transaction.CommitAsync(ct);
+							return new TicketActionResult(true, "REPLAYED", null);
+						}
+					}
 					TicketActionResult ticketActionResult2;
 					if ((object)state == null)
 					{
@@ -5433,7 +5554,7 @@ internal sealed partial class Database
 							await transaction.RollbackAsync(ct);
 							ticketActionResult = new TicketActionResult(Ok: false, "CONFLICT", "Este ticket ya fue finalizado.");
 						}
-						else if (!(await CanWorkTicket(connection, transaction, id, userId, role, supportTeam, canAssignTickets, ct)))
+						else if (!(await CanWorkTicket(connection, transaction, id, userId, role, supportTeam, canAssignTickets && !submissionId.HasValue, ct)))
 						{
 							await transaction.RollbackAsync(ct);
 							ticketActionResult = new TicketActionResult(Ok: false, "FORBIDDEN", "El ticket no está asignado a tu usuario o departamento.");
@@ -5454,19 +5575,15 @@ internal sealed partial class Database
 									}
 								}
 							}
-							bool flag2 = role == "Technology" && supportTeam == "TECHNICIANS";
-							bool flag3 = flag2;
-							if (!flag3)
-							{
-								flag = ((role == "GeneralServices" || role == "HumanResources") ? true : false);
-								flag3 = flag && !canAssignTickets;
-							}
-							if (flag3 && evidence.Any((TicketEvidenceUpload ticketEvidenceUpload2) => !ticketEvidenceUpload2.Latitude.HasValue || !ticketEvidenceUpload2.Longitude.HasValue || !ticketEvidenceUpload2.AccuracyMeters.HasValue || !ticketEvidenceUpload2.LocationCapturedAt.HasValue))
+							bool requiresExistingGps = !submissionId.HasValue && (role == "Technology" && supportTeam == "TECHNICIANS" ||
+								(role is "GeneralServices" or "HumanResources") && !canAssignTickets);
+							if (requiresExistingGps && evidence.Any(photo => !photo.Latitude.HasValue || !photo.Longitude.HasValue ||
+								!photo.AccuracyMeters.HasValue || !photo.LocationCapturedAt.HasValue))
 							{
 								await transaction.RollbackAsync(ct);
-								ticketActionResult = new TicketActionResult(Ok: false, "VALIDATION", "La evidencia del técnico asignado debe incluir GPS, coordenadas, precisión y hora de captura.");
+								ticketActionResult2 = new TicketActionResult(false, "VALIDATION", "La evidencia del técnico asignado debe incluir GPS, coordenadas, precisión y hora de captura.");
+								goto IL_086e;
 							}
-							else
 							{
 								if (!(role == "GroupAdministrator"))
 								{
@@ -5538,7 +5655,7 @@ internal sealed partial class Database
 					}
 					await LinkWarehouseTicketResolution(connection, transaction, id, userId, actorName, ct);
 					string resolutionMessage = $"El ticket fue {((status == "CLOSED") ? "cerrado" : "resuelto")} por {actorName}.";
-					await AddTicketHistory(connection, transaction, id, status, state.Department, state.Department, state.Team, state.Team, userId, actorName, resolution, ct);
+					await AddTicketHistory(connection, transaction, id, status, state.Department, state.Department, state.Team, state.Team, userId, actorName, resolution, ct, resolutionEventId);
 					await AddTicketNotifications(connection, transaction, id, status, null, state.Department, state.AgencyGroup, userId, actorName, resolutionMessage, notifySupervisors: true, ct);
 					if (state.Department == "TECHNOLOGY")
 					{
@@ -5570,7 +5687,7 @@ internal sealed partial class Database
 		{
 			await EnsureTicketWorkflowSchema(connection, ct);
 			(byte[] Data, string Mime, string FileName)? tuple2;
-			await using (SqlCommand command = new SqlCommand("SELECT TOP(1)e.photo_data,e.content_type,e.file_name\r\nFROM dbo.support_ticket_evidence e\r\nINNER JOIN dbo.support_tickets t ON t.id=e.ticket_id INNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nOUTER APPLY (SELECT CASE WHEN\r\n    t.assigned_technician_id=@userId\r\n    OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n    OR EXISTS(SELECT 1 FROM dbo.admin_users actor_account WHERE CONVERT(nvarchar(80),actor_account.id)=@userId AND (LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(actor_account.email))) OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(actor_account.email)),CHARINDEX('@',LTRIM(RTRIM(actor_account.email))+'@')-1))))\r\n    THEN 1 ELSE 0 END AS is_current) assignment\r\nWHERE e.id=@evidence AND (\r\n    @administrator=1\r\n    OR (@groupSupervisor=1 AND (assignment.is_current=1 OR t.created_by_user_id=@userId))\r\n    OR (t.created_by_user_id=@userId AND EXISTS(SELECT 1 FROM dbo.admin_users requester WHERE CONVERT(nvarchar(80),requester.id)=@userId AND requester.role='DEPARTMENT' AND requester.support_team=@department))\r\n    OR (@department<>'' AND (\r\n        (@supportTeam='CALL_CENTER' AND (\r\n            (t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER')\r\n            OR (t.ticket_type='INTERNAL' AND EXISTS(SELECT 1 FROM dbo.support_ticket_history cc\r\n                WHERE cc.ticket_id=t.id AND cc.from_team='CALL_CENTER' AND (\r\n                    (cc.action='ESCALATED' AND cc.to_team='TECHNICAL_FAILURE')\r\n                    OR (cc.action='ESCALATED_TO_SUPERVISOR' AND cc.to_team='TECHNICIANS'))))\r\n        ))\r\n        OR (@supportTeam<>'CALL_CENTER' AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@department)\r\n            OR (@canAssign=1 AND (\r\n                (t.assigned_department=@department AND (@supportTeam='' OR t.assigned_team IS NULL OR t.assigned_team=@supportTeam OR (@supportTeam='TECHNICAL_FAILURE' AND t.assigned_team='TECHNICIANS')))\r\n                OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@department)\r\n            ))\r\n        ))\r\n    ))\r\n);", connection))
+			await using (SqlCommand command = new SqlCommand("SELECT TOP(1)e.photo_data,e.content_type,e.file_name\r\nFROM dbo.support_ticket_evidence e\r\nINNER JOIN dbo.support_tickets t ON t.id=e.ticket_id INNER JOIN dbo.agencies a ON a.id=t.agency_id\r\nOUTER APPLY (SELECT CASE WHEN\r\n    t.assigned_technician_id=@userId\r\n    OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))\r\n    OR EXISTS(SELECT 1 FROM dbo.admin_users actor_account WHERE CONVERT(nvarchar(80),actor_account.id)=@userId AND (LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(actor_account.email))) OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(actor_account.email)),CHARINDEX('@',LTRIM(RTRIM(actor_account.email))+'@')-1))))\r\n    THEN 1 ELSE 0 END AS is_current) assignment\r\nWHERE e.id=@evidence AND (\r\n    @administrator=1\r\n    OR (@groupSupervisor=1 AND (assignment.is_current=1 OR t.created_by_user_id=@userId))\r\n    OR (t.created_by_user_id=@userId AND EXISTS(SELECT 1 FROM dbo.admin_users requester WHERE CONVERT(nvarchar(80),requester.id)=@userId AND requester.role='DEPARTMENT' AND requester.support_team=@department))\r\n    OR (@department<>'' AND (\r\n        (@supportTeam='CALL_CENTER' AND @canAssign=0 AND assignment.is_current=1 AND t.assigned_department='TECHNOLOGY')\r\n        OR (@supportTeam='CALL_CENTER' AND @canAssign=1 AND (\r\n            (t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER')\r\n            OR (t.ticket_type='INTERNAL' AND EXISTS(SELECT 1 FROM dbo.support_ticket_history cc\r\n                WHERE cc.ticket_id=t.id AND cc.from_team='CALL_CENTER' AND (\r\n                    (cc.action='ESCALATED' AND cc.to_team='TECHNICAL_FAILURE')\r\n                    OR (cc.action='ESCALATED_TO_SUPERVISOR' AND cc.to_team='TECHNICIANS'))))\r\n        ))\r\n        OR (@supportTeam<>'CALL_CENTER' AND (\r\n            (assignment.is_current=1 AND t.assigned_department=@department)\r\n            OR (@canAssign=1 AND (\r\n                (t.assigned_department=@department AND (@supportTeam='' OR t.assigned_team IS NULL OR t.assigned_team=@supportTeam OR (@supportTeam='TECHNICAL_FAILURE' AND t.assigned_team='TECHNICIANS')))\r\n                OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@department)\r\n            ))\r\n        ))\r\n    ))\r\n);", connection))
 			{
 				command.Parameters.AddWithValue("@evidence", evidenceId);
 				command.Parameters.AddWithValue("@administrator", (role == "Administrator") ? 1 : 0);
@@ -5598,7 +5715,7 @@ internal sealed partial class Database
 		{
 			await EnsureUserPermissionSchema(connection, ct);
 			List<SupportTechnicianRow> list2;
-			await using (SqlCommand command = new SqlCommand("SELECT CONVERT(nvarchar(80),u.id),u.display_name,\r\n       CASE u.role WHEN 'TECHNOLOGY' THEN 'TECHNOLOGY' WHEN 'GENERAL_SERVICES' THEN 'GENERAL_SERVICES' WHEN 'HUMAN_RESOURCES' THEN 'HUMAN_RESOURCES' WHEN 'DEPARTMENT' THEN COALESCE(u.support_team,'') ELSE '' END,\r\n       u.role,COALESCE(g.names,N''),u.support_team,\r\n       CASE WHEN u.role<>'GROUP_ADMIN' AND (\r\n           u.support_team='TECHNICIANS' OR (u.role='GENERAL_SERVICES' AND (u.support_team='WORKSHOP' OR JSON_VALUE(u.permissions_json,'$.canAssignTickets')='false')) OR (ISNULL(u.support_team,'') NOT IN('WAREHOUSE','WORKSHOP') AND\r\n               JSON_VALUE(u.permissions_json,'$.canResolveTickets')='true'\r\n               AND ISNULL(JSON_VALUE(u.permissions_json,'$.canAssignTickets'),'false')<>'true'\r\n           )\r\n       ) THEN 1 ELSE 0 END\r\nFROM dbo.admin_users u\r\nOUTER APPLY(SELECT STRING_AGG(ug.group_name,N'|') names FROM dbo.admin_user_groups ug WHERE ug.user_id=u.id)g\r\nWHERE u.is_active=1 AND u.role IN('TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES','GROUP_ADMIN','DEPARTMENT')\r\nORDER BY CASE WHEN u.role='GROUP_ADMIN' THEN 2 ELSE 1 END,u.display_name;", connection))
+			await using (SqlCommand command = new SqlCommand("SELECT CONVERT(nvarchar(80),u.id),u.display_name,\r\n       CASE u.role WHEN 'TECHNOLOGY' THEN 'TECHNOLOGY' WHEN 'GENERAL_SERVICES' THEN 'GENERAL_SERVICES' WHEN 'HUMAN_RESOURCES' THEN 'HUMAN_RESOURCES' WHEN 'DEPARTMENT' THEN COALESCE(u.support_team,'') ELSE '' END,\r\n       u.role,COALESCE(g.names,N''),u.support_team,\r\n       CASE WHEN u.role<>'GROUP_ADMIN' AND (\r\n           u.support_team='TECHNICIANS' OR (u.role='GENERAL_SERVICES' AND (u.support_team='WORKSHOP' OR JSON_VALUE(u.permissions_json,'$.canAssignTickets')='false')) OR (u.role='TECHNOLOGY' AND u.support_team='WORKSHOP' AND JSON_VALUE(u.permissions_json,'$.\"profile:TECHNICIAN\"')='true')\r\n           OR (ISNULL(u.support_team,'') NOT IN('WAREHOUSE','WORKSHOP') AND\r\n               JSON_VALUE(u.permissions_json,'$.canResolveTickets')='true'\r\n               AND ISNULL(JSON_VALUE(u.permissions_json,'$.canAssignTickets'),'false')<>'true'\r\n           )\r\n       ) THEN 1 ELSE 0 END\r\nFROM dbo.admin_users u\r\nOUTER APPLY(SELECT STRING_AGG(ug.group_name,N'|') names FROM dbo.admin_user_groups ug WHERE ug.user_id=u.id)g\r\nWHERE u.is_active=1 AND u.role IN('TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES','GROUP_ADMIN','DEPARTMENT')\r\nORDER BY CASE WHEN u.role='GROUP_ADMIN' THEN 2 ELSE 1 END,u.display_name;", connection))
 			{
 				List<SupportTechnicianRow> list;
 				await using (SqlDataReader reader = await command.ExecuteReaderAsync(ct))
@@ -7326,7 +7443,7 @@ WHERE
                 OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@supportDepartment)
             ))
         ))
-     ))) OPTION(RECOMPILE);
+     )) OPTION(RECOMPILE);
 
 SELECT t.assigned_department,
        SUM(CASE WHEN t.status IN('OPEN','PENDING','IN_PROGRESS') THEN 1 ELSE 0 END) AS pending_tickets,
@@ -7385,12 +7502,13 @@ GROUP BY af.assigned_department;
 		return metrics.Values.OrderBy(item => item.Department).ToList();
 	}
 
-	public async Task<List<SupportDepartmentRow>> SupportCatalog(CancellationToken ct)
+	private async Task EnsureSupportCatalogDefaults(SqlConnection connection, CancellationToken ct)
 	{
-		List<SupportDepartmentRow> result;
-		await using (SqlConnection connection = await Open(ct))
+		if (supportCatalogDefaultsReady) return;
+		await supportCatalogDefaultsLock.WaitAsync(ct);
+		try
 		{
-			List<SupportDepartmentRow> departments = new List<SupportDepartmentRow>();
+			if (supportCatalogDefaultsReady) return;
 			await using (SqlCommand administrativeCatalogCommand = new SqlCommand("IF NOT EXISTS(SELECT 1 FROM dbo.support_departments WITH (UPDLOCK, HOLDLOCK) WHERE code='TREASURY')\r\n    INSERT INTO dbo.support_departments(code,name,description,accent_color,display_order,is_active)\r\n    VALUES('TREASURY',N'Tesorería',N'Archivos, comunicaciones y solicitudes del departamento.','#0F766E',60,1);\r\nIF NOT EXISTS(SELECT 1 FROM dbo.support_departments WITH (UPDLOCK, HOLDLOCK) WHERE code='ACCOUNTING')\r\n    INSERT INTO dbo.support_departments(code,name,description,accent_color,display_order,is_active)\r\n    VALUES('ACCOUNTING',N'Contabilidad',N'Archivos, comunicaciones y solicitudes del departamento.','#2563EB',70,1);\r\nIF NOT EXISTS(SELECT 1 FROM dbo.support_departments WITH (UPDLOCK, HOLDLOCK) WHERE code='COMMERCIALIZATION')\r\n    INSERT INTO dbo.support_departments(code,name,description,accent_color,display_order,is_active)\r\n    VALUES('COMMERCIALIZATION',N'Comercialización',N'Archivos, comunicaciones y solicitudes del departamento.','#0E7490',50,1);\r\nIF NOT EXISTS(SELECT 1 FROM dbo.support_departments WITH (UPDLOCK, HOLDLOCK) WHERE code='ADMINISTRATIVE')\r\n    INSERT INTO dbo.support_departments(code,name,description,accent_color,display_order,is_active)\r\n    VALUES('ADMINISTRATIVE',N'Departamento Administrativo',N'Solicitudes y gestiones administrativas.','#0F766E',40,1);\r\nIF NOT EXISTS(SELECT 1 FROM dbo.support_categories WITH (UPDLOCK, HOLDLOCK) WHERE department_code='ADMINISTRATIVE' AND code='ADMINISTRATIVE_REQUEST')\r\n    INSERT INTO dbo.support_categories(department_code,code,name,description,default_priority,requires_detail,detail_label,display_order,is_active)\r\n    VALUES('ADMINISTRATIVE','ADMINISTRATIVE_REQUEST',N'Solicitud administrativa',N'Gestión o requerimiento dirigido al Departamento Administrativo.','MEDIUM',1,N'Describe la gestión administrativa requerida',10,1);", connection))
 			{
 				await administrativeCatalogCommand.ExecuteNonQueryAsync(ct);
@@ -7411,6 +7529,21 @@ GROUP BY af.assigned_department;
 			{
 				await administrativeCatalogCommand.ExecuteNonQueryAsync(ct);
 			}
+			supportCatalogDefaultsReady = true;
+		}
+		finally
+		{
+			supportCatalogDefaultsLock.Release();
+		}
+	}
+
+	public async Task<List<SupportDepartmentRow>> SupportCatalog(CancellationToken ct)
+	{
+		List<SupportDepartmentRow> result;
+		await using (SqlConnection connection = await Open(ct))
+		{
+			await EnsureSupportCatalogDefaults(connection, ct);
+			List<SupportDepartmentRow> departments = new List<SupportDepartmentRow>();
 			List<SupportDepartmentRow> list2;
 			await using (SqlCommand command = new SqlCommand("SELECT d.code,d.name,d.description,d.accent_color,d.display_order,d.is_active,c.id,c.code,c.name,c.description,c.default_priority,c.requires_detail,c.detail_label,c.options_json,c.display_order,c.is_active FROM dbo.support_departments d LEFT JOIN dbo.support_categories c ON c.department_code=d.code WHERE d.is_active=1 ORDER BY d.display_order,c.display_order,c.name;", connection))
 			{
@@ -9867,6 +10000,11 @@ GROUP BY af.assigned_department;
 		{
 			return null;
 		}
+		Dictionary<Guid, string> assignedAgencyScope = await WarehouseRequestAgencyScope(actor, ct);
+		if (request.AgencyId != Guid.Empty && !assignedAgencyScope.ContainsKey(request.AgencyId))
+		{
+			return null;
+		}
 		bool flag2 = actor.Role == "GroupAdministrator";
 		bool flag3 = flag2;
 		if (flag3)
@@ -10042,11 +10180,13 @@ GROUP BY af.assigned_department;
 		Dictionary<Guid, string> result2;
 		await using (SqlConnection connection = await Open(ct))
 		{
-			string cmdText = ((actor.Role == "GroupAdministrator") ? "SELECT id,grupo FROM dbo.agencies a WHERE EXISTS(SELECT 1 FROM dbo.admin_user_groups g WHERE g.user_id=@user AND g.group_name=a.grupo)" : "SELECT id,grupo FROM dbo.agencies");
+			await EnsureUserAgencyAssignments(connection, ct);
+			string cmdText = "SELECT id,grupo FROM dbo.agencies a\r\nWHERE " + AgencySelectionScope("@user", "@groupSupervisor");
 			Dictionary<Guid, string> dictionary2;
 			await using (SqlCommand command = new SqlCommand(cmdText, connection))
 			{
 				command.Parameters.AddWithValue("@user", actor.Id);
+				command.Parameters.AddWithValue("@groupSupervisor", (actor.Role == "GroupAdministrator") ? 1 : 0);
 				Dictionary<Guid, string> rows = new Dictionary<Guid, string>();
 				Dictionary<Guid, string> dictionary;
 				await using (SqlDataReader reader = await command.ExecuteReaderAsync(ct))
@@ -10076,7 +10216,8 @@ GROUP BY af.assigned_department;
 		List<string> result;
 		await using (SqlConnection connection = await Open(ct))
 		{
-			string cmdText = "SELECT DISTINCT LTRIM(RTRIM(grupo)) AS name FROM dbo.agencies WHERE NULLIF(LTRIM(RTRIM(grupo)),N'') IS NOT NULL ORDER BY name";
+			await EnsureUserAgencyAssignments(connection, ct);
+			string cmdText = "SELECT DISTINCT LTRIM(RTRIM(a.grupo)) AS name FROM dbo.agencies a\r\nWHERE NULLIF(LTRIM(RTRIM(a.grupo)),N'') IS NOT NULL\r\n  AND (NOT EXISTS(SELECT 1 FROM dbo.admin_user_groups assigned WHERE assigned.user_id=@user) AND NOT EXISTS(SELECT 1 FROM dbo.admin_user_agencies assigned WHERE assigned.user_id=@user) AND NOT EXISTS(SELECT 1 FROM dbo.admin_user_sport_agencies assigned WHERE assigned.user_id=@user)\r\n       OR EXISTS(SELECT 1 FROM dbo.admin_user_groups scoped WHERE scoped.user_id=@user AND scoped.group_name=a.grupo))\r\nORDER BY name";
 			List<string> list2;
 			await using (SqlCommand command = new SqlCommand(cmdText, connection))
 			{
@@ -11599,58 +11740,114 @@ GROUP BY af.assigned_department;
 		return result;
 	}
 
-	public async Task<string> DepartmentOperationalAudit(string scope, DateTime from, DateTime to, int offset, CancellationToken ct)
+	public async Task<string> DepartmentOperationalAudit(string scope, DateTime from, DateTime to, int offset, CancellationToken ct, Guid? userId = null, bool errorsOnly = false, string? errorStatus = null, int limit = 200)
 	{
 		SqlConnection c = await Open(ct);
 		string result;
 		try
 		{
+			var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			await using (var metadata = new SqlCommand("SELECT name FROM sys.tables WHERE schema_id=SCHEMA_ID(N'dbo');", c))
+			await using (var reader = await metadata.ExecuteReaderAsync(ct))
+				while (await reader.ReadAsync(ct)) tables.Add(reader.GetString(0));
 			List<string> queries = new List<string>();
-			if (await Exists("maintenance_movements"))
+			if (!errorsOnly && tables.Contains("maintenance_movements"))
 			{
 				queries.Add("SELECT CONCAT('movement:',m.id) id,m.created_at at,m.created_by_name actor,m.created_by_user_id login,m.operational_area module,m.movement_type action,m.document_number reference,CONCAT(m.equipment_type,N' · ',m.serial_number,N' · ',m.failure_cause,N' · ',m.notes) detail\r\nFROM dbo.maintenance_movements m WHERE @scope='ALL' OR (@scope='WAREHOUSE' AND m.operational_area='WAREHOUSE') OR (@scope IN('WORKSHOP','TECHNICAL_FAILURE') AND m.operational_area='WORKSHOP') OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND m.department=@scope)");
 			}
-			if (await Exists("maintenance_workshop_events"))
+			if (!errorsOnly && tables.Contains("maintenance_workshop_events"))
 			{
-				queries.Add("SELECT CONCAT('work:',e.id),e.occurred_at,e.actor_name,e.actor_login,'WORKSHOP',e.action,m.document_number,CONCAT(e.status,N' · ',e.note)\r\nFROM dbo.maintenance_workshop_events e JOIN dbo.maintenance_movements m ON m.id=e.source_id\r\nWHERE @scope IN('ALL','WORKSHOP','TECHNICAL_FAILURE') OR (@scope='WAREHOUSE' AND e.action IN('DELIVER','WAREHOUSE_RECEIVE')) OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND m.department=@scope)");
+				queries.Add("SELECT CONCAT('work:',e.id),e.occurred_at,e.actor_name,e.actor_login,'WORKSHOP',e.action,m.document_number,CONCAT(e.status,N' · ',e.note)\r\nFROM dbo.maintenance_workshop_events e JOIN dbo.maintenance_movements m ON m.id=e.source_id\r\nWHERE @scope IN('ALL','WORKSHOP','TECHNICAL_FAILURE') OR (@scope='WAREHOUSE' AND e.action IN('DELIVER','DELIVER_AS_IS','WAREHOUSE_RECEIVE')) OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND m.department=@scope)");
 			}
-			if (await Exists("workshop_available_inventory"))
+			if (!errorsOnly && tables.Contains("workshop_available_inventory"))
 			{
 				queries.Add("SELECT CONCAT('stock:',id),created_at,created_by_name,created_by,'WORKSHOP','AVAILABLE_ENTRY',serial,CONCAT(equipment,N' · ',notes) FROM dbo.workshop_available_inventory WHERE @scope IN('ALL','WORKSHOP','TECHNICAL_FAILURE')");
 			}
-			if (await Exists("support_ticket_history"))
+			if (!errorsOnly && tables.Contains("support_ticket_history"))
 			{
 				queries.Add("SELECT CONCAT('ticket:',h.id),h.created_at,h.actor_name,COALESCE(u.email,h.actor_user_id),'SUPPORT',h.action,CONCAT('#',t.ticket_number),CONCAT(t.subject,N' · ',h.comment,N' · Ruta: ',COALESCE(h.from_team,h.from_department,N'Origen'),N' → ',COALESCE(h.to_team,h.to_department,t.assigned_team,t.assigned_department,N'Sin destino'))\r\nFROM dbo.support_ticket_history h JOIN dbo.support_tickets t ON t.id=h.ticket_id LEFT JOIN dbo.admin_users u ON CONVERT(nvarchar(80),u.id)=h.actor_user_id\r\nWHERE @scope='ALL' OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND COALESCE(h.to_department,t.assigned_department)=@scope)\r\n OR (@scope='CALL_CENTER' AND (\r\n   h.from_team='CALL_CENTER' OR h.to_team='CALL_CENTER' OR t.assigned_team='CALL_CENTER'\r\n   OR EXISTS(SELECT 1 FROM dbo.admin_users creator WHERE CONVERT(nvarchar(80),creator.id)=t.created_by_user_id AND creator.support_team='CALL_CENTER')))\r\n OR (@scope='TECHNICAL_FAILURE' AND (\r\n   h.from_team IN('TECHNICAL_FAILURE','TECHNICIANS') OR h.to_team IN('TECHNICAL_FAILURE','TECHNICIANS') OR t.assigned_team IN('TECHNICAL_FAILURE','TECHNICIANS')\r\n   OR EXISTS(SELECT 1 FROM dbo.admin_users creator WHERE CONVERT(nvarchar(80),creator.id)=t.created_by_user_id AND creator.support_team IN('TECHNICAL_FAILURE','TECHNICIANS'))))\r\n OR (@scope='ADMINISTRATIVE' AND EXISTS(SELECT 1 FROM dbo.admin_users creator WHERE CONVERT(nvarchar(80),creator.id)=t.created_by_user_id AND (creator.role='ADMINISTRATIVE' OR creator.email IN('emma.mendoza','emma.mendoza@grupotejeda.local'))))\r\n OR (@scope='WAREHOUSE' AND EXISTS(SELECT 1 FROM dbo.admin_users creator WHERE CONVERT(nvarchar(80),creator.id)=t.created_by_user_id AND (creator.role='WAREHOUSE' OR creator.support_team='WAREHOUSE')))");
 			}
-			if (await Exists("workshop_stock_exits"))
+			if (!errorsOnly && tables.Contains("workshop_stock_exits"))
 			{
 				queries.Add("SELECT CONCAT('stock-exit:',stock_id),created_at,actor_name,actor_id,'WORKSHOP','STOCK_EXIT',CONVERT(nvarchar(80),ticket_id),CONCAT(equipment,N' · ',serial)\r\nFROM dbo.workshop_stock_exits WHERE @scope IN('ALL','WORKSHOP','TECHNICAL_FAILURE','TECHNOLOGY')");
 			}
-			if (await Exists("automatic_findings"))
+			if (!errorsOnly && tables.Contains("automatic_findings"))
 			{
-				queries.Add("SELECT CONCAT('finding:',id),resolved_at,resolved_by_name,resolved_by_username,'FINDING',status,title,CONCAT(diagnosis,N' · ',resolution,N' · ',verification)\r\nFROM dbo.automatic_findings WHERE resolved_at IS NOT NULL AND (@scope='ALL' OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND assigned_department=@scope) OR (@scope='TECHNICAL_FAILURE' AND assigned_department='TECHNOLOGY'))");
+				await using var columns = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.automatic_findings',N'diagnosis') IS NULL THEN 0 ELSE 1 END + CASE WHEN COL_LENGTH(N'dbo.automatic_findings',N'verification') IS NULL THEN 0 ELSE 2 END", c);
+				var flags = Convert.ToInt32(await columns.ExecuteScalarAsync(ct));
+				var findingDetails = new List<string> { "NULLIF(resolution,N'')" };
+				if ((flags & 1) != 0) findingDetails.Insert(0, "NULLIF(diagnosis,N'')");
+				if ((flags & 2) != 0) findingDetails.Add("NULLIF(verification,N'')");
+				var detail = findingDetails.Count == 1 ? findingDetails[0] : "CONCAT_WS(N' · '," + string.Join(",", findingDetails) + ")";
+				queries.Add("SELECT CONCAT('finding:',id),resolved_at,resolved_by_name,resolved_by_username,'FINDING',status,title," + detail + "\r\nFROM dbo.automatic_findings WHERE resolved_at IS NOT NULL AND (@scope='ALL' OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND assigned_department=@scope) OR (@scope='TECHNICAL_FAILURE' AND assigned_department='TECHNOLOGY'))");
 			}
-			if (await Exists("automatic_finding_notifications"))
+			if (!errorsOnly && tables.Contains("automatic_finding_notifications"))
 			{
 				queries.Add("SELECT CONCAT('finding-event:',MIN(CONVERT(varchar(36),n.id))),n.created_at,n.actor_name,'','FINDING',n.event_type,f.title,n.message\r\nFROM dbo.automatic_finding_notifications n JOIN dbo.automatic_findings f ON f.id=n.finding_id\r\nWHERE @scope='ALL' OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND f.assigned_department=@scope) OR (@scope='TECHNICAL_FAILURE' AND f.assigned_department='TECHNOLOGY')\r\nGROUP BY n.finding_id,n.created_at,n.actor_name,n.event_type,f.title,n.message");
 			}
-			if (await Exists("agency_transition_progress"))
+			if (!errorsOnly && tables.Contains("agency_transition_progress"))
 			{
 				queries.Add("SELECT CONCAT('transition:',id),created_at,created_by_name,created_by_user_id,'TRANSITION',progress_status,CONVERT(nvarchar(80),project_id),note FROM dbo.agency_transition_progress WHERE @scope='ALL' OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND department=@scope)");
 			}
-			if (await Exists("agency_profiles") && await Exists("agencies"))
+			if (!errorsOnly && tables.Contains("agency_profiles") && tables.Contains("agencies"))
 			{
 				queries.Add("SELECT CONCAT('field-audit:',p.id),p.submitted_at,COALESCE(JSON_VALUE(p.submitted_by_context,'$.displayName'),u.display_name),COALESCE(JSON_VALUE(p.submitted_by_context,'$.login'),u.email),'FIELD_AUDIT','PROFILE_CREATED',CONCAT(a.codigo,N' · ',a.terminal),CONCAT(N'Levantamiento de campo completado · ',p.municipio,N', ',p.provincia) FROM dbo.agency_profiles p JOIN dbo.agencies a ON a.id=p.agency_id LEFT JOIN dbo.admin_users u ON CONVERT(nvarchar(80),u.id)=JSON_VALUE(p.submitted_by_context,'$.userId') WHERE @scope IN('ALL','SUPERVISION')");
 			}
-			if (await Exists("audit_log"))
+			if (tables.Contains("audit_log"))
 			{
-				queries.Add("SELECT CONCAT('operation-error:',l.id),l.created_at,COALESCE(u.display_name,l.actor_email),l.actor_email,'OPERATION_ERROR',l.action,JSON_VALUE(l.after_data,'$.reference'),JSON_VALUE(l.after_data,'$.detail') FROM dbo.audit_log l LEFT JOIN dbo.admin_users u ON LOWER(u.email)=LOWER(l.actor_email) WHERE l.entity_type='operational_error' AND (@scope='ALL' OR JSON_VALUE(l.after_data,'$.department')=@scope)");
+				queries.Add("""
+					SELECT CONCAT('operation-error:',l.id),l.created_at,COALESCE(u.display_name,l.actor_email),COALESCE(u.email,l.actor_email),
+					       'OPERATION_ERROR',l.action,JSON_VALUE(l.after_data,'$.reference'),JSON_VALUE(l.after_data,'$.detail')
+					FROM dbo.audit_log l
+					OUTER APPLY (
+					    SELECT TOP(1) account.display_name,account.email FROM dbo.admin_users account
+					    WHERE CONVERT(nvarchar(80),account.id)=JSON_VALUE(l.after_data,'$.actorId') OR LOWER(account.email)=LOWER(l.actor_email)
+					    ORDER BY CASE WHEN CONVERT(nvarchar(80),account.id)=JSON_VALUE(l.after_data,'$.actorId') THEN 0 ELSE 1 END
+					) u
+					WHERE l.entity_type='operational_error' AND l.created_at>=@from AND l.created_at<@to
+					  AND (@errorStatus IS NULL OR (@errorStatus='pending' AND JSON_QUERY(l.after_data,'$.resolution') IS NULL)
+					       OR (@errorStatus='resolved' AND JSON_QUERY(l.after_data,'$.resolution') IS NOT NULL))
+					  AND (@scope='ALL' OR JSON_VALUE(l.after_data,'$.department')=@scope
+					       OR (@scope='TECHNICAL_FAILURE' AND JSON_VALUE(l.after_data,'$.department')='TECHNICIANS'))
+					""");
+				if (!errorsOnly)
+				{
+					queries.Add("""
+						SELECT CONCAT('operation:',l.id),l.created_at,COALESCE(u.display_name,l.actor_email),l.actor_email,
+						       'PORTAL_OPERATION',l.action,JSON_VALUE(l.after_data,'$.reference'),JSON_VALUE(l.after_data,'$.detail')
+						FROM dbo.audit_log l LEFT JOIN dbo.admin_users u ON LOWER(u.email)=LOWER(l.actor_email)
+						WHERE l.entity_type='operational_action' AND l.created_at>=@from AND l.created_at<@to
+						  AND (@scope='ALL' OR JSON_VALUE(l.after_data,'$.department')=@scope)
+						""");
+					queries.Add("""
+						SELECT CONCAT('audit:',l.id),l.created_at,COALESCE(u.display_name,l.actor_email),l.actor_email,
+						       'SYSTEM_AUDIT',l.action,CONVERT(nvarchar(160),l.entity_id),l.entity_type
+						FROM dbo.audit_log l LEFT JOIN dbo.admin_users u ON LOWER(u.email)=LOWER(l.actor_email)
+						WHERE @scope='ALL' AND l.created_at>=@from AND l.created_at<@to
+						  AND l.entity_type NOT IN('operational_error','operational_action') AND l.action<>'PROFILE_CREATED'
+						""");
+				}
 			}
-			if (await Exists("maintenance_document_signatures"))
+			if (!errorsOnly && tables.Contains("operational_user_sessions"))
+			{
+				queries.Add("""
+					SELECT CONCAT('session-login:',s.id),s.login_at,s.display_name,s.user_email,
+					       'SESSION','SESSION_LOGIN',N'Oficina Virtual',N'Inicio de sesión registrado.'
+					FROM dbo.operational_user_sessions s
+					WHERE s.login_at>=@from AND s.login_at<@to AND (@scope='ALL' OR s.department=@scope)
+					""");
+				queries.Add("""
+					SELECT CONCAT('session-logout:',s.id),s.logout_at,s.display_name,s.user_email,
+					       'SESSION','SESSION_LOGOUT',N'Oficina Virtual',N'Cierre de sesión registrado.'
+					FROM dbo.operational_user_sessions s
+					WHERE s.logout_at>=@from AND s.logout_at<@to AND (@scope='ALL' OR s.department=@scope)
+					""");
+			}
+			if (!errorsOnly && tables.Contains("maintenance_document_signatures"))
 			{
 				queries.Add("SELECT CONCAT('signature:',s.movement_id,':',s.signature_role),s.signed_at,s.signer_name,s.signer_login,m.operational_area,CONCAT('SIGN_',s.signature_role),m.document_number,N'Firma registrada'\r\nFROM dbo.maintenance_document_signatures s JOIN dbo.maintenance_movements m ON m.id=s.movement_id WHERE @scope='ALL' OR (@scope='WAREHOUSE' AND m.operational_area='WAREHOUSE') OR (@scope IN('TECHNICAL_FAILURE','WORKSHOP') AND m.operational_area='WORKSHOP') OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES') AND m.department=@scope)");
 			}
-			if (await Exists("institutional_files"))
+			if (!errorsOnly && tables.Contains("institutional_files"))
 			{
 				queries.Add("SELECT CONCAT('document:',f.id),TRY_CONVERT(datetime2,JSON_VALUE(f.metadata,'$.createdUtc')),JSON_VALUE(f.metadata,'$.ownerDisplayName'),JSON_VALUE(f.metadata,'$.ownerLogin'),'DOCUMENT','CREATED',JSON_VALUE(f.metadata,'$.title'),JSON_VALUE(f.metadata,'$.description') FROM dbo.institutional_files f WHERE (@scope='ALL' OR (@scope='ADMINISTRATIVE' AND JSON_VALUE(f.metadata,'$.recipientDepartment')=N'Administración' AND JSON_QUERY(f.metadata,'$.administrativeRequest') IS NOT NULL) OR (@scope='WAREHOUSE' AND JSON_VALUE(f.metadata,'$.recipientDepartment')=N'Almacén' AND JSON_QUERY(f.metadata,'$.warehouseRequest') IS NOT NULL) OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES','SUPERVISION','ADMINISTRATIVE') AND f.department=@department))");
 				queries.Add("SELECT CONCAT('document-event:',f.id,':',j.[key]),TRY_CONVERT(datetime2,JSON_VALUE(j.value,'$.at')),JSON_VALUE(j.value,'$.actor'),JSON_VALUE(j.value,'$.login'),'DOCUMENT',JSON_VALUE(j.value,'$.action'),JSON_VALUE(f.metadata,'$.title'),CONCAT(N'Estado anterior: ',JSON_VALUE(j.value,'$.previousStatus')) FROM dbo.institutional_files f CROSS APPLY OPENJSON(f.metadata,'$.history') j WHERE (@scope='ALL' OR (@scope='ADMINISTRATIVE' AND JSON_VALUE(f.metadata,'$.recipientDepartment')=N'Administración' AND JSON_QUERY(f.metadata,'$.administrativeRequest') IS NOT NULL) OR (@scope='WAREHOUSE' AND JSON_VALUE(f.metadata,'$.recipientDepartment')=N'Almacén' AND JSON_QUERY(f.metadata,'$.warehouseRequest') IS NOT NULL) OR (@scope IN('ADMINISTRATIVE','COMMUNICATION','COMMERCIALIZATION','TREASURY','ACCOUNTING','GENERAL_AUDIT','VAULT','CASHIER','TECHNOLOGY','GENERAL_SERVICES','HUMAN_RESOURCES','SUPERVISION','ADMINISTRATIVE') AND f.department=@department))");
@@ -11662,8 +11859,37 @@ GROUP BY af.assigned_department;
 			else
 			{
 				IEnumerable<string> normalized = queries.Select((string q) => "SELECT id COLLATE DATABASE_DEFAULT id,at,actor COLLATE DATABASE_DEFAULT actor,login COLLATE DATABASE_DEFAULT login,module COLLATE DATABASE_DEFAULT module,action COLLATE DATABASE_DEFAULT action,reference COLLATE DATABASE_DEFAULT reference,detail COLLATE DATABASE_DEFAULT detail FROM (" + q + ") source(id,at,actor,login,module,action,reference,detail)");
-				string text = ((await Exists("admin_users")) ? "EXISTS(SELECT 1 FROM dbo.admin_users au WHERE (REPLACE(LOWER(LTRIM(RTRIM(au.email))),'@grupotejeda.local','')=REPLACE(LOWER(LTRIM(RTRIM(activity.login))),'@grupotejeda.local','') OR CONVERT(nvarchar(80),au.id)=activity.login) AND (au.role IN('ADMINISTRATIVE','ADMINISTRATOR') OR (au.role='DEPARTMENT' AND au.support_team='ADMINISTRATIVE')) AND COALESCE(au.support_team,'') NOT IN('WAREHOUSE','WORKSHOP'))" : "1=0");
-				string cmdText = "WITH activity AS (" + string.Join(" UNION ALL ", normalized) + ") SELECT id,at,actor,login,module,action,reference,detail FROM activity WHERE at>=@from AND at<@to AND (@scope<>'ADMINISTRATIVE' OR (module NOT IN('WAREHOUSE','WORKSHOP') AND " + text + ")) ORDER BY at DESC,id DESC OFFSET @offset ROWS FETCH NEXT 201 ROWS ONLY FOR JSON PATH";
+				string text = ((tables.Contains("admin_users")) ? "EXISTS(SELECT 1 FROM dbo.admin_users au WHERE (REPLACE(LOWER(LTRIM(RTRIM(au.email))),'@grupotejeda.local','')=REPLACE(LOWER(LTRIM(RTRIM(activity.login))),'@grupotejeda.local','') OR CONVERT(nvarchar(80),au.id)=activity.login) AND (au.role IN('ADMINISTRATIVE','ADMINISTRATOR') OR (au.role='DEPARTMENT' AND au.support_team='ADMINISTRATIVE')) AND COALESCE(au.support_team,'') NOT IN('WAREHOUSE','WORKSHOP'))" : "1=0");
+				string departments = """
+					OUTER APPLY (SELECT TOP(1) CASE WHEN u.role='GROUP_ADMIN' THEN 'SUPERVISION'
+					  WHEN u.role IN('ADMINISTRATIVE','ADMINISTRATOR') THEN 'ADMINISTRATIVE'
+					  ELSE COALESCE(NULLIF(u.support_team,''),u.role) END department
+					  FROM dbo.admin_users u
+					  WHERE LOWER(u.email)=LOWER(activity.login) OR CONVERT(nvarchar(80),u.id)=activity.login
+					  ORDER BY CASE WHEN LOWER(u.email)=LOWER(activity.login) THEN 0 ELSE 1 END,u.id) account
+					""";
+				const string actorIdentity = """
+					DECLARE @actorEmail nvarchar(320), @actorAlias nvarchar(320), @actorDisplayName nvarchar(160);
+					SELECT @actorEmail=LOWER(target.email), @actorAlias=REPLACE(LOWER(target.email),'@grupotejeda.local',''),
+					    @actorDisplayName=CASE WHEN NOT EXISTS(SELECT 1 FROM dbo.admin_users other WHERE other.id<>target.id AND other.display_name=target.display_name) THEN target.display_name END
+					FROM dbo.admin_users target WHERE target.id=@userId;
+					""";
+				const string actorFilter = """
+					AND @actorEmail IS NOT NULL AND (
+					    activity.login=@userId OR LOWER(LTRIM(RTRIM(activity.login))) IN (@actorEmail,@actorAlias,@actorAlias+'@grupotejeda.local')
+					    OR (NULLIF(LTRIM(RTRIM(activity.login)),'') IS NULL AND activity.actor=@actorDisplayName)
+					)
+					""";
+				const string resolutionProjection = """
+					,JSON_VALUE(errorRow.after_data,'$.resolution.at') resolvedAt,
+					JSON_VALUE(errorRow.after_data,'$.resolution.actor') resolvedBy,
+					JSON_VALUE(errorRow.after_data,'$.resolution.note') resolutionNote
+					""";
+				const string resolutionJoin = """
+					LEFT JOIN dbo.audit_log errorRow ON activity.module='OPERATION_ERROR' AND errorRow.id=TRY_CONVERT(bigint,SUBSTRING(activity.id,17,30))
+					""";
+				bool includeResolution = tables.Contains("audit_log");
+				string cmdText = (userId.HasValue ? actorIdentity : "") + "WITH activity AS (" + string.Join(" UNION ALL ", normalized) + "), page AS (SELECT id,at,actor,login,module,action,reference,detail FROM activity WHERE at>=@from AND at<@to AND (@scope<>'ADMINISTRATIVE' OR (module NOT IN('WAREHOUSE','WORKSHOP') AND " + text + ")) " + (userId.HasValue ? actorFilter : "") + " ORDER BY at DESC,id DESC OFFSET @offset ROWS FETCH NEXT @pageRows ROWS ONLY) SELECT activity.*,account.department " + (includeResolution ? resolutionProjection : "") + " FROM page activity " + (includeResolution ? resolutionJoin : "") + " " + departments + " ORDER BY activity.at DESC,activity.id DESC FOR JSON PATH";
 				string text3;
 				await using (SqlCommand cmd = new SqlCommand(cmdText, c))
 				{
@@ -11672,6 +11898,9 @@ GROUP BY af.assigned_department;
 					cmd.Parameters.AddWithValue("@from", from);
 					cmd.Parameters.AddWithValue("@to", to);
 					cmd.Parameters.AddWithValue("@offset", offset);
+					cmd.Parameters.AddWithValue("@pageRows", limit + 1);
+					cmd.Parameters.AddWithValue("@errorStatus", (object?)errorStatus ?? DBNull.Value);
+					if (userId.HasValue) cmd.Parameters.AddWithValue("@userId", userId.Value.ToString("D"));
 					StringBuilder json = new StringBuilder();
 					string text2;
 					await using (SqlDataReader reader = await cmd.ExecuteReaderAsync(ct))
@@ -11695,16 +11924,6 @@ GROUP BY af.assigned_department;
 			}
 		}
 		return result;
-		async Task<bool> Exists(string table)
-		{
-			bool result2;
-			await using (SqlCommand check = new SqlCommand("SELECT CASE WHEN OBJECT_ID(@table,N'U') IS NULL THEN 0 ELSE 1 END", c))
-			{
-				check.Parameters.AddWithValue("@table", "dbo." + table);
-				result2 = Convert.ToInt32(await check.ExecuteScalarAsync(ct)) == 1;
-			}
-			return result2;
-		}
 	}
 
 	public async Task<string> DepartmentSupport(string scope, CancellationToken ct)
@@ -12009,7 +12228,11 @@ GROUP BY af.assigned_department;
 		}
 	}
 
-	public async Task<List<InstitutionalFile>> InstitutionalList(DocumentActor a, string area, string channel, CancellationToken ct, bool hydrate = true)
+	public Task<List<InstitutionalFile>> InstitutionalList(DocumentActor a, string area, string channel, CancellationToken ct, bool hydrate = true) =>
+		InstitutionalListFiltered(a, area, channel, ct, hydrate, administrative: false, warehouse: false, summary: false, department: "", activeOnly: false);
+
+	public async Task<List<InstitutionalFile>> InstitutionalListFiltered(DocumentActor a, string area, string channel, CancellationToken ct,
+		bool hydrate, bool administrative, bool warehouse, bool summary, string department, bool activeOnly, DateTimeOffset? administrativeSentAfter = null)
 	{
 		if (!a.Allowed)
 		{
@@ -12020,7 +12243,7 @@ GROUP BY af.assigned_department;
 		{
 			await EnsureInstitutionalSchema(c, ct);
 			await EnsureAdministrativeFolderSchema(c, ct);
-			if (area == "communications")
+			if (area == "communications" && !warehouse && !administrativeSentAfter.HasValue)
 			{
 				if (a.Role == "Administrator")
 				{
@@ -12041,8 +12264,15 @@ GROUP BY af.assigned_department;
 			goto IL_02db;
 			IL_02db:
 			List<InstitutionalFile> list2;
-			await using (SqlCommand cmd = new SqlCommand("SELECT id,metadata FROM dbo.institutional_files f WHERE area=@area AND (@area='files' OR @channel='all' OR channel=@channel) AND (owner_id=@user OR @manager=1 OR (@incidentReader=1 AND area='communications' AND channel='requirements' AND JSON_VALUE(metadata,'$.administrativeRequest.formType')='INCIDENT_REPORT') OR (area='files' AND (department=@dept OR TRY_CONVERT(uniqueidentifier,JSON_VALUE(metadata,'$.folderId')) IS NOT NULL)) OR (area='communications' AND channel='requirements' AND department=@dept AND JSON_QUERY(metadata,'$.warehouseRequest') IS NOT NULL AND JSON_VALUE(metadata,'$.recipientDepartment')=N'Almacén') OR (@teamReader=1 AND area='communications' AND channel='requirements' AND JSON_QUERY(metadata,'$.warehouseRequest') IS NOT NULL AND JSON_VALUE(metadata,'$.recipientDepartment')=N'Almacén' AND EXISTS(SELECT 1 FROM dbo.admin_users u WHERE CONVERT(nvarchar(80),u.id)=f.owner_id AND u.role='TECHNOLOGY' AND u.support_team='TECHNICAL_FAILURE' AND u.is_active=1)) OR JSON_VALUE(metadata,'$.recipientUserName')=@user OR (JSON_VALUE(metadata,'$.recipientUserName') IS NULL AND JSON_VALUE(metadata,'$.recipientDepartment')=@dept) OR EXISTS(SELECT 1 FROM OPENJSON(metadata,'$.sharedWith') WITH(recipientUserName nvarchar(80),recipientDepartment nvarchar(80)) s WHERE s.recipientUserName=@user OR (s.recipientUserName IS NULL AND s.recipientDepartment=@dept))) ORDER BY id DESC", c))
+			await using (SqlCommand cmd = new SqlCommand("SELECT id,CASE WHEN @summary=1 THEN JSON_MODIFY(JSON_MODIFY(JSON_MODIFY(metadata,'$.history',NULL),'$.receiptSignature',NULL),'$.warehouseAssignmentDraft',NULL) ELSE metadata END FROM dbo.institutional_files f WHERE area=@area AND (@sentAfter IS NULL OR TRY_CONVERT(datetimeoffset,JSON_VALUE(metadata,'$.sentUtc'),127)>=@sentAfter) AND (@area='files' OR @channel='all' OR channel=@channel) AND (@activeOnly=0 OR COALESCE(JSON_VALUE(metadata,'$.trashed'),'false')<>'true') AND (@filterDept='' OR department=@filterDept) AND (@administrative=0 OR JSON_QUERY(metadata,'$.administrativeRequest') IS NOT NULL) AND (@warehouse=0 OR JSON_VALUE(metadata,'$.recipientDepartment')=N'Almacén') AND (owner_id=@user OR @manager=1 OR (area='communications' AND (JSON_VALUE(metadata,'$.administrativeRequest.formType') IN ('FLEET','MODEM') OR (COALESCE(JSON_VALUE(metadata,'$.administrativeRequest.formType'),'GENERAL')='GENERAL' AND JSON_VALUE(metadata,'$.administrativeRequest.assetType') IN ('FLOTA','MODEM')))) OR (@incidentReader=1 AND area='communications' AND channel='requirements' AND JSON_VALUE(metadata,'$.administrativeRequest.formType')='INCIDENT_REPORT') OR (area='files' AND (department=@dept OR TRY_CONVERT(uniqueidentifier,JSON_VALUE(metadata,'$.folderId')) IS NOT NULL)) OR (area='communications' AND channel='requirements' AND department=@dept AND JSON_QUERY(metadata,'$.warehouseRequest') IS NOT NULL AND JSON_VALUE(metadata,'$.recipientDepartment')=N'Almacén') OR (@teamReader=1 AND area='communications' AND channel='requirements' AND JSON_QUERY(metadata,'$.warehouseRequest') IS NOT NULL AND JSON_VALUE(metadata,'$.recipientDepartment')=N'Almacén' AND EXISTS(SELECT 1 FROM dbo.admin_users u WHERE CONVERT(nvarchar(80),u.id)=f.owner_id AND u.role='TECHNOLOGY' AND u.support_team='TECHNICAL_FAILURE' AND u.is_active=1)) OR JSON_VALUE(metadata,'$.recipientUserName')=@user OR (JSON_VALUE(metadata,'$.recipientUserName') IS NULL AND JSON_VALUE(metadata,'$.recipientDepartment')=@dept) OR EXISTS(SELECT 1 FROM OPENJSON(metadata,'$.sharedWith') WITH(recipientUserName nvarchar(80),recipientDepartment nvarchar(80)) s WHERE s.recipientUserName=@user OR (s.recipientUserName IS NULL AND s.recipientDepartment=@dept))) ORDER BY id DESC", c))
 			{
+				cmd.Parameters.AddWithValue("@summary", summary);
+				cmd.Parameters.Add("@sentAfter", SqlDbType.DateTimeOffset).Value = (object?)administrativeSentAfter ?? DBNull.Value;
+				if (administrativeSentAfter.HasValue) cmd.CommandTimeout = 8;
+				cmd.Parameters.AddWithValue("@activeOnly", activeOnly);
+				cmd.Parameters.AddWithValue("@filterDept", department);
+				cmd.Parameters.AddWithValue("@administrative", administrative);
+				cmd.Parameters.AddWithValue("@warehouse", warehouse);
 				cmd.Parameters.AddWithValue("@area", area);
 				cmd.Parameters.AddWithValue("@channel", channel);
 				cmd.Parameters.AddWithValue("@user", a.Id);
@@ -12086,17 +12316,22 @@ GROUP BY af.assigned_department;
 		{
 			await EnsureInstitutionalSchema(c, ct);
 			InstitutionalFile institutionalFile;
-			await using (SqlCommand cmd = new SqlCommand("SELECT metadata FROM dbo.institutional_files WHERE id=@id", c))
+			await using (SqlCommand cmd = new SqlCommand("SELECT metadata,file_data FROM dbo.institutional_files WHERE id=@id", c))
 			{
 				cmd.Parameters.AddWithValue("@id", id);
-				if (!(await cmd.ExecuteScalarAsync(ct) is string json))
+				await using SqlDataReader detailReader = await cmd.ExecuteReaderAsync(ct);
+				if (!await detailReader.ReadAsync(ct))
 				{
 					institutionalFile = null;
 				}
 				else
 				{
+					string json = detailReader.GetString(0);
+					byte[] stored = (byte[])detailReader[1];
+					await detailReader.DisposeAsync();
 					InstitutionalFile d = JsonSerializer.Deserialize<InstitutionalFile>(json, InstitutionalJson);
 					d.Id = id;
+					d.FilePreviewAvailable = StorageFiles.CanReadWithoutUnavailableProvider(stored);
 					await ApplyAdministrativeFolderAccess(c, new _003C_003Ez__ReadOnlySingleElementList<InstitutionalFile>(d), a, ct);
 					await ApplyTechnicalFailureWarehouseAccess(c, new _003C_003Ez__ReadOnlySingleElementList<InstitutionalFile>(d), a, ct);
 					if (!d.Accessible(a))
@@ -12241,6 +12476,7 @@ GROUP BY af.assigned_department;
 
 	public async Task<long> InstitutionalUpload(InstitutionalFile d, byte[] data, CancellationToken ct)
 	{
+		LaborBenefitsWorkflow.Initialize(d);
 		bool flag = (object)d.WarehouseRequest != null && !d.ReceivedUtc.HasValue && (object)d.WarehouseDelivery == null;
 		bool flag2 = flag;
 		if (flag2)
@@ -12567,11 +12803,9 @@ GROUP BY af.assigned_department;
 
 	public async Task<string?> DecideIncidentTicket(long id, DocumentActor actor, IncidentTicketDecisionInput input, CancellationToken ct)
 	{
-		if (!AdministrativeProfiles.CanDecideIncidentTickets(actor)) return "Solo Lucianny, Yessica o el administrador principal pueden decidir estos tickets.";
-		if (input.Status is not ("APPROVED" or "REJECTED")) return "Selecciona Aprobar o Rechazar.";
-		if (input.Note?.Trim().Length > 2000) return "El motivo admite hasta 2,000 caracteres.";
-		if (input.Status == "APPROVED" && (input.Amount is null || input.Amount <= 0 || input.Amount > 1000000000m)) return "Indica un monto de compensación mayor que cero.";
-		if (input.Status == "REJECTED" && (string.IsNullOrWhiteSpace(input.Note) || input.Note.Trim().Length < 5)) return "Indica el motivo del rechazo (mínimo 5 caracteres).";
+		int stage = AdministrativeProfiles.IncidentDecisionStage(actor);
+		if (stage == 0 || stage != input.Stage)
+			return "Tu cuenta no puede decidir en esta etapa del informe.";
 
 		await using SqlConnection connection = await Open(ct);
 		await EnsureInstitutionalSchema(connection, ct);
@@ -12585,32 +12819,20 @@ GROUP BY af.assigned_department;
 		if (document.Trashed || document.AdministrativeRequest?.FormType != "INCIDENT_REPORT" || document.AdministrativeRequest.FormData is not { ValueKind: JsonValueKind.Object } formData) return "El informe de incidentes no es válido.";
 		if (document.ReceivedUtc is null || document.Status is not ("received" or "approved" or "rejected")) return "Primero recibe y sella el informe antes de decidir sus tickets.";
 
-		JsonObject? root = JsonNode.Parse(formData.GetRawText())?.AsObject();
-		JsonArray? rows = root?["rows"]?.AsArray();
-		if (rows is null || input.TicketIndex < 0 || input.TicketIndex >= rows.Count || rows[input.TicketIndex] is not JsonObject row) return "El ticket seleccionado no existe.";
-		string? ticketCode = row["ticketCode"]?.GetValue<string>()?.Trim();
-		if (string.IsNullOrWhiteSpace(ticketCode)) return "El ticket seleccionado no tiene número.";
-		string? previous = row["decisionStatus"]?.GetValue<string>()?.ToUpperInvariant();
-		if (previous is "APPROVED" or "REJECTED" && previous != input.Status) return "Este ticket ya tiene una decisión y no puede cambiarse por la opción contraria.";
-
+		JsonObject root = JsonNode.Parse(formData.GetRawText())!.AsObject();
 		DateTime now = DateTime.UtcNow;
 		string previousDocumentStatus = document.Status;
-		row["decisionStatus"] = input.Status;
-		row["decisionNote"] = input.Note?.Trim() ?? "";
-		row["decisionBy"] = actor.Name;
-		row["decisionLogin"] = actor.Login;
-		row["decisionUtc"] = now;
-		if (input.Status == "APPROVED") row["approvedAmount"] = input.Amount!.Value; else row.Remove("approvedAmount");
+		string? workflowError = IncidentDecisionWorkflow.Apply(root, actor, input, now, out string? finalStatus);
+		if (workflowError != null) return workflowError;
+		string ticketCode = root["rows"]![input.TicketIndex]!["ticketCode"]!.GetValue<string>();
 		document.AdministrativeRequest = document.AdministrativeRequest with { FormData = JsonSerializer.SerializeToElement(root, InstitutionalJson) };
-		List<JsonObject> active = rows.OfType<JsonObject>().Where(item => !string.IsNullOrWhiteSpace(item["ticketCode"]?.GetValue<string>())).ToList();
-		List<string?> decisions = active.Select(item => item["decisionStatus"]?.GetValue<string>()?.ToUpperInvariant()).ToList();
-		bool completed = active.Count > 0 && decisions.All(status => status is "APPROVED" or "REJECTED");
-		document.Status = completed ? (decisions.Any(status => status == "APPROVED") ? "approved" : "rejected") : "received";
-		document.DecisionBy = completed ? actor.Name + " · " + actor.Login : null;
-		document.DecisionUtc = completed ? now : null;
+		document.Status = finalStatus ?? "received";
+		document.DecisionBy = finalStatus != null ? actor.Name + " · " + actor.Login : null;
+		document.DecisionUtc = finalStatus != null ? now : null;
 		document.CorrectionNote = input.Note?.Trim();
 		document.AdministrativeRevision++;
-		document.History.Add(new InstitutionalEvent(input.Status == "APPROVED" ? "incident-ticket-approved" : "incident-ticket-rejected", actor.Name, actor.Login, now, previousDocumentStatus, document.ReceiptCode, document.ReceiverLogin, document.ReceivedUtc, null, Note: $"Ticket {ticketCode}: {input.Note?.Trim()}"));
+		string eventName = stage == 1 ? "incident-ticket-reviewed" : input.Status == "APPROVED" ? "incident-ticket-approved" : "incident-ticket-rejected";
+		document.History.Add(new InstitutionalEvent(eventName, actor.Name, actor.Login, now, previousDocumentStatus, document.ReceiptCode, document.ReceiverLogin, document.ReceivedUtc, null, Note: $"Ticket {ticketCode} · {input.Status}: {input.Note?.Trim()}"));
 		await using SqlCommand update = new SqlCommand("UPDATE dbo.institutional_files SET metadata=@json WHERE id=@id", connection, transaction);
 		update.Parameters.AddWithValue("@id", id);
 		update.Parameters.AddWithValue("@json", await StorageFiles.TransformJson(JsonSerializer.Serialize(document, InstitutionalJson), upload: true, ct));
@@ -12641,14 +12863,27 @@ GROUP BY af.assigned_department;
 					{
 						InstitutionalFile d = JsonSerializer.Deserialize<InstitutionalFile>(json, InstitutionalJson);
 						d.Id = id;
+						if (d.AdministrativeRequest?.FormType == "INCIDENT_REPORT" && AdministrativeProfiles.HasIncidentOnlyGrant(a.Login) &&
+							action is "receive" or "sign") return "La primera recepción y firma corresponden a Yessica o Lucianny.";
 						await ApplyAdministrativeFolderAccess(c, new _003C_003Ez__ReadOnlySingleElementList<InstitutionalFile>(d), a, ct, tx);
-						if (!d.Accessible(a))
+						if (!d.AccessibleForChanges(a))
 						{
 							text = "No tienes acceso a este documento.";
 						}
 						else
 						{
 							d.For(a);
+							if (LaborBenefitsWorkflow.Applies(d))
+							{
+								string? workflowError = LaborBenefitsWorkflow.Apply(d, a, action, b);
+								if (workflowError != null) return workflowError;
+								await using var workflowSave = new SqlCommand("UPDATE dbo.institutional_files SET metadata=@json WHERE id=@id", c, tx);
+								workflowSave.Parameters.AddWithValue("@id", id);
+								workflowSave.Parameters.AddWithValue("@json", await StorageFiles.TransformJson(JsonSerializer.Serialize(d, InstitutionalJson), upload: true, ct));
+								await workflowSave.ExecuteNonQueryAsync(ct);
+								await tx.CommitAsync(ct);
+								return null;
+							}
 							if (AdministrativeFuel.BlocksAction(d, action))
 							{
 								text = "Los registros diarios de gasolina se guardan directamente y no requieren autorización ni recepción.";
@@ -12868,7 +13103,11 @@ GROUP BY af.assigned_department;
 														}
 														else if (action == "approve")
 														{
-															if ((object)d.WarehouseRequest != null)
+															if (d.AdministrativeRequest is { } request && !AdministrativeProfiles.CanAuthorize(a, request))
+															{
+																text = "Solo Gladys Tejeda puede autorizar las solicitudes de flota.";
+															}
+															else if ((object)d.WarehouseRequest != null)
 															{
 																text = "Selecciona los equipos y seriales desde Inventario antes de autorizar.";
 															}
@@ -13214,26 +13453,47 @@ GROUP BY af.assigned_department;
 
 	private static async Task<InstitutionalFile> HydrateInstitutionalFile(InstitutionalFile document, CancellationToken ct)
 	{
-		document.ReceiptSignature = await StorageFiles.ReadDataUrl(document.ReceiptSignature, ct);
+		document.ReceiptSignature = await ReadDataUrlOrKeepReference(document.ReceiptSignature, ct);
 		for (int i = 0; i < document.History.Count; i++)
 		{
 			List<InstitutionalEvent> history = document.History;
 			int index = i;
 			InstitutionalEvent institutionalEvent = document.History[i] with { };
 			InstitutionalEvent institutionalEvent2 = institutionalEvent;
-			institutionalEvent2 = institutionalEvent2 with { PreviousReceiptSignature = await StorageFiles.ReadDataUrl(document.History[i].PreviousReceiptSignature, ct) };
-			history[index] = institutionalEvent;
+			institutionalEvent2 = institutionalEvent2 with { PreviousReceiptSignature = await ReadDataUrlOrKeepReference(document.History[i].PreviousReceiptSignature, ct) };
+			history[index] = institutionalEvent2;
 		}
 		JsonElement? jsonElement = document.AdministrativeRequest?.FormData;
 		if (jsonElement.HasValue)
 		{
-			string json = await StorageFiles.TransformJson(jsonElement.GetValueOrDefault().GetRawText(), upload: false, ct);
+			string original = jsonElement.GetValueOrDefault().GetRawText();
+			string json;
+			try
+			{
+				json = await StorageFiles.TransformJson(original, upload: false, ct);
+			}
+			catch (StorageServiceException ex) when (ex.Status >= 500)
+			{
+				json = original;
+			}
 			document.AdministrativeRequest = document.AdministrativeRequest with
 			{
 				FormData = JsonSerializer.Deserialize<JsonElement>(json)
 			};
 		}
 		return document;
+	}
+
+	private static async Task<string?> ReadDataUrlOrKeepReference(string? value, CancellationToken ct)
+	{
+		try
+		{
+			return await StorageFiles.ReadDataUrl(value, ct);
+		}
+		catch (StorageServiceException ex) when (ex.Status >= 500)
+		{
+			return value;
+		}
 	}
 
 	private static async Task<List<InstitutionalUser>> ReadInstitutionalUsers(SqlConnection c, CancellationToken ct, SqlTransaction? tx = null)
@@ -14501,7 +14761,7 @@ GROUP BY af.assigned_department;
 			await using (SqlTransaction tx = (SqlTransaction)(await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct)))
 			{
 				TicketActionResult ticketActionResult;
-				await using (SqlCommand cmd = new SqlCommand("DECLARE @status varchar(20);\nSELECT @status=status FROM dbo.maintenance_workshop_cases WITH(UPDLOCK,HOLDLOCK) WHERE source_id=@id;\nIF @status IS NULL OR @status<>'DELIVERED' OR NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events WHERE source_id=@id AND action='DELIVER' AND movement_id IS NULL)\n OR EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events WHERE source_id=@id AND action='WAREHOUSE_RECEIVE')\nBEGIN SELECT 0; RETURN; END;\nDECLARE @now datetime2(3)=SYSUTCDATETIME(),@entry uniqueidentifier=NEWID(),@document varchar(40)=CONCAT('ALM-',REPLACE(CONVERT(varchar(36),NEWID()),'-',''));\nINSERT dbo.maintenance_movements(id,agency_id,ticket_id,department,technician_name,movement_type,equipment_type,component_type,failure_cause,serial_number,quantity,notes,created_by_user_id,created_by_name,operational_area,document_number,qr_token,delivered_by_name,received_by_name,destination_name,occurred_at)\nSELECT @entry,m.agency_id,m.ticket_id,m.department,@name,'ENTRY',m.equipment_type,m.component_type,N'Recibido en Almacén desde Taller',COALESCE(c.replacement_serial,m.serial_number),m.quantity,N'Recepción confirmada mediante QR de Taller',@user,@name,'WAREHOUSE',@document,CONCAT('REAL-MNT|',@document),d.actor_name,@name,N'Almacén',@now\nFROM dbo.maintenance_movements m JOIN dbo.maintenance_workshop_cases c ON c.source_id=m.id\nCROSS APPLY(SELECT TOP(1) actor_name FROM dbo.maintenance_workshop_events WHERE source_id=m.id AND action='DELIVER' ORDER BY occurred_at DESC) d WHERE m.id=@id;\nINSERT dbo.maintenance_movements(id,department,technician_name,movement_type,equipment_type,failure_cause,serial_number,quantity,notes,created_by_user_id,created_by_name,operational_area,document_number,qr_token,delivered_by_name,received_by_name,destination_name,occurred_at)\nSELECT NEWID(),m.department,@name,'EXIT',m.equipment_type,N'Recepción en Almacén confirmada',m.serial_number,m.quantity,N'Salida de Taller confirmada al recibir Almacén',@user,@name,'WORKSHOP',CONCAT(@document,'-SAL'),CONCAT('REAL-MNT|',@document,'-SAL'),d.actor_name,@name,N'Almacén',@now\nFROM dbo.maintenance_movements m CROSS APPLY(SELECT TOP(1) actor_name FROM dbo.maintenance_workshop_events WHERE source_id=m.id AND action='DELIVER' ORDER BY occurred_at DESC) d WHERE m.id=@id;\nINSERT dbo.maintenance_workshop_events(id,source_id,action,status,note,actor_user_id,actor_name,actor_login,occurred_at,movement_id)\nVALUES(NEWID(),@id,'WAREHOUSE_RECEIVE','DELIVERED',N'Equipo recibido e incorporado al inventario de Almacén',@user,@name,@login,@now,@entry);\nINSERT dbo.warehouse_repaired_receipts(movement_id,source_id) VALUES(@entry,@id);\nUPDATE dbo.maintenance_workshop_cases SET updated_at=@now WHERE source_id=@id;\nSELECT 1;", connection, tx))
+				await using (SqlCommand cmd = new SqlCommand("DECLARE @status varchar(20);\nSELECT @status=status FROM dbo.maintenance_workshop_cases WITH(UPDLOCK,HOLDLOCK) WHERE source_id=@id;\nIF @status IS NULL OR @status<>'DELIVERED' OR NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events WHERE source_id=@id AND action IN('DELIVER','DELIVER_AS_IS') AND movement_id IS NULL)\n OR EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events WHERE source_id=@id AND action='WAREHOUSE_RECEIVE')\nBEGIN SELECT 0; RETURN; END;\nDECLARE @direct bit=CASE WHEN EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events WHERE source_id=@id AND action='DELIVER_AS_IS') THEN 1 ELSE 0 END;\nDECLARE @now datetime2(3)=SYSUTCDATETIME(),@entry uniqueidentifier=NEWID(),@document varchar(40)=CONCAT('ALM-',REPLACE(CONVERT(varchar(36),NEWID()),'-',''));\nINSERT dbo.maintenance_movements(id,agency_id,ticket_id,department,technician_name,movement_type,equipment_type,component_type,failure_cause,serial_number,quantity,notes,created_by_user_id,created_by_name,operational_area,document_number,qr_token,delivered_by_name,received_by_name,destination_name,occurred_at)\nSELECT @entry,m.agency_id,m.ticket_id,m.department,@name,'ENTRY',m.equipment_type,m.component_type,CASE WHEN @direct=1 THEN N'Equipo operativo recibido desde Taller' ELSE N'Recibido en Almacén desde Taller' END,COALESCE(c.replacement_serial,m.serial_number),m.quantity,N'Recepción confirmada mediante QR de Taller',@user,@name,'WAREHOUSE',@document,CONCAT('REAL-MNT|',@document),d.actor_name,@name,N'Almacén',@now\nFROM dbo.maintenance_movements m JOIN dbo.maintenance_workshop_cases c ON c.source_id=m.id\nCROSS APPLY(SELECT TOP(1) actor_name FROM dbo.maintenance_workshop_events WHERE source_id=m.id AND action IN('DELIVER','DELIVER_AS_IS') ORDER BY occurred_at DESC) d WHERE m.id=@id;\nINSERT dbo.maintenance_movements(id,department,technician_name,movement_type,equipment_type,failure_cause,serial_number,quantity,notes,created_by_user_id,created_by_name,operational_area,document_number,qr_token,delivered_by_name,received_by_name,destination_name,occurred_at)\nSELECT NEWID(),m.department,@name,'EXIT',m.equipment_type,N'Recepción en Almacén confirmada',m.serial_number,m.quantity,N'Salida de Taller confirmada al recibir Almacén',@user,@name,'WORKSHOP',CONCAT(@document,'-SAL'),CONCAT('REAL-MNT|',@document,'-SAL'),d.actor_name,@name,N'Almacén',@now\nFROM dbo.maintenance_movements m CROSS APPLY(SELECT TOP(1) actor_name FROM dbo.maintenance_workshop_events WHERE source_id=m.id AND action IN('DELIVER','DELIVER_AS_IS') ORDER BY occurred_at DESC) d WHERE m.id=@id;\nINSERT dbo.maintenance_workshop_events(id,source_id,action,status,note,actor_user_id,actor_name,actor_login,occurred_at,movement_id)\nVALUES(NEWID(),@id,'WAREHOUSE_RECEIVE','DELIVERED',CASE WHEN @direct=1 THEN N'Equipo operativo recibido en Almacén sin reparación' ELSE N'Equipo recibido e incorporado al inventario de Almacén' END,@user,@name,@login,@now,@entry);\nIF @direct=0 INSERT dbo.warehouse_repaired_receipts(movement_id,source_id) VALUES(@entry,@id);\nUPDATE dbo.maintenance_workshop_cases SET updated_at=@now WHERE source_id=@id;\nSELECT 1;", connection, tx))
 				{
 					cmd.Parameters.AddWithValue("@id", id);
 					cmd.Parameters.AddWithValue("@user", actor.Id);
@@ -14566,7 +14826,7 @@ GROUP BY af.assigned_department;
 		await using (SqlConnection connection = await Open(ct))
 		{
 			await EnsureWorkshopSchema(connection, ct);
-			string cmdText = "SELECT m.id,m.document_number documentNumber,m.qr_token qrToken,m.equipment_type equipmentType,\r\n  m.serial_number serialNumber,m.quantity,m.department,m.notes,m.component_type componentType,m.agency_id agencyId,m.ticket_id ticketId,COALESCE(a.codigo,'INTERNO') agencyCode,COALESCE(a.terminal,N'Taller') agencyName,m.delivered_by_name deliveredByName,\r\n  m.created_by_name senderName,m.created_at sentAt,m.failure_cause failureCause,\r\n  COALESCE(c.status,'SENT') status,COALESCE(c.return_name,m.delivered_by_name) returnName,\r\n  c.received_by_name receivedByName,c.received_at receivedAt,c.replacement_serial replacementSerial,\r\n  CAST(CASE WHEN @operator=1 THEN 1 ELSE 0 END AS bit) canOperate,\r\n  CAST(CASE WHEN c.status='DELIVERED' AND EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events d WHERE d.source_id=m.id AND d.action='DELIVER' AND d.movement_id IS NULL) AND NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events r WHERE r.source_id=m.id AND r.action='WAREHOUSE_RECEIVE') THEN 1 ELSE 0 END AS bit) pendingWarehouse,\r\n  CAST(CASE WHEN (@admin=1 OR @warehouse=1) AND c.status='DELIVERED' AND EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events d WHERE d.source_id=m.id AND d.action='DELIVER' AND d.movement_id IS NULL) AND NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events r WHERE r.source_id=m.id AND r.action='WAREHOUSE_RECEIVE') THEN 1 ELSE 0 END AS bit) canReceiveWarehouse,\r\n  JSON_QUERY(COALESCE((SELECT e.id,e.action,e.status,e.note,e.actor_name actorName,e.actor_login actorLogin,\r\n    e.occurred_at occurredAt,e.replacement_serial replacementSerial,e.movement_id movementId\r\n    FROM dbo.maintenance_workshop_events e WHERE e.source_id=m.id ORDER BY e.occurred_at,e.id FOR JSON PATH),'[]')) events\r\nFROM dbo.maintenance_movements m\r\nLEFT JOIN dbo.agencies a ON a.id=m.agency_id\r\nLEFT JOIN dbo.maintenance_workshop_cases c ON c.source_id=m.id\r\nWHERE (m.movement_type='TRANSFER_TO_WORKSHOP' OR (m.operational_area='WORKSHOP' AND m.movement_type='ENTRY' AND NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events child WHERE child.movement_id=m.id))) AND (@admin=1 OR @operator=1 OR m.created_by_user_id=@user OR m.technician_user_id=@user\r\n  OR (@warehouse=1 AND (m.operational_area='WAREHOUSE' OR c.status='DELIVERED'))\r\n  OR (@technologyManager=1 AND m.department='TECHNOLOGY')\r\n  OR m.department=@department\r\n  OR (@team='WORKSHOP' AND m.department=@department))\r\n AND NOT EXISTS(SELECT 1 FROM dbo.workshop_reset_log reset WHERE reset.reset_key='V418_20260929_WORKSHOP_PERMANENT_RESET' AND m.operational_area='WAREHOUSE' AND m.created_at<=reset.completed_at)\r\n AND (@code IS NULL OR m.qr_token=@code OR m.document_number=@code OR CONVERT(varchar(36),m.id)=@code\r\n   OR EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events e JOIN dbo.maintenance_movements child ON child.id=e.movement_id\r\n     WHERE e.source_id=m.id AND (child.qr_token=@code OR child.document_number=@code OR CONCAT(child.qr_token,'-SAL')=@code OR CONCAT(child.document_number,'-SAL')=@code)))\r\nORDER BY m.created_at DESC FOR JSON PATH;";
+			string cmdText = "SELECT m.id,m.document_number documentNumber,m.qr_token qrToken,m.equipment_type equipmentType,\r\n  m.serial_number serialNumber,m.quantity,m.department,m.notes,m.component_type componentType,m.agency_id agencyId,m.ticket_id ticketId,COALESCE(a.codigo,'INTERNO') agencyCode,COALESCE(a.terminal,N'Taller') agencyName,m.delivered_by_name deliveredByName,\r\n  m.created_by_name senderName,m.created_at sentAt,m.failure_cause failureCause,\r\n  COALESCE(c.status,'SENT') status,COALESCE(c.return_name,m.delivered_by_name) returnName,\r\n  c.received_by_name receivedByName,c.received_at receivedAt,c.replacement_serial replacementSerial,\r\n  CAST(CASE WHEN @operator=1 THEN 1 ELSE 0 END AS bit) canOperate,\r\n  CAST(CASE WHEN @operator=1 AND c.status='RECEIVED' AND NULLIF(LTRIM(RTRIM(m.serial_number)),'') IS NOT NULL THEN 1 ELSE 0 END AS bit) canDeliverAsIs,\r\n  CAST(CASE WHEN c.status='DELIVERED' AND EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events d WHERE d.source_id=m.id AND d.action IN('DELIVER','DELIVER_AS_IS') AND d.movement_id IS NULL) AND NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events r WHERE r.source_id=m.id AND r.action='WAREHOUSE_RECEIVE') THEN 1 ELSE 0 END AS bit) pendingWarehouse,\r\n  CAST(CASE WHEN (@admin=1 OR @warehouse=1) AND c.status='DELIVERED' AND EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events d WHERE d.source_id=m.id AND d.action IN('DELIVER','DELIVER_AS_IS') AND d.movement_id IS NULL) AND NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events r WHERE r.source_id=m.id AND r.action='WAREHOUSE_RECEIVE') THEN 1 ELSE 0 END AS bit) canReceiveWarehouse,\r\n  JSON_QUERY(COALESCE((SELECT e.id,e.action,e.status,e.note,e.actor_name actorName,e.actor_login actorLogin,\r\n    e.occurred_at occurredAt,e.replacement_serial replacementSerial,e.movement_id movementId\r\n    FROM dbo.maintenance_workshop_events e WHERE e.source_id=m.id ORDER BY e.occurred_at,e.id FOR JSON PATH),'[]')) events\r\nFROM dbo.maintenance_movements m\r\nLEFT JOIN dbo.agencies a ON a.id=m.agency_id\r\nLEFT JOIN dbo.maintenance_workshop_cases c ON c.source_id=m.id\r\nWHERE (m.movement_type='TRANSFER_TO_WORKSHOP' OR (m.operational_area='WORKSHOP' AND m.movement_type='ENTRY' AND NOT EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events child WHERE child.movement_id=m.id))) AND (@admin=1 OR @operator=1 OR m.created_by_user_id=@user OR m.technician_user_id=@user\r\n  OR (@warehouse=1 AND (m.operational_area='WAREHOUSE' OR c.status='DELIVERED'))\r\n  OR (@technologyManager=1 AND m.department='TECHNOLOGY')\r\n  OR m.department=@department\r\n  OR (@team='WORKSHOP' AND m.department=@department))\r\n AND NOT EXISTS(SELECT 1 FROM dbo.workshop_reset_log reset WHERE reset.reset_key='V418_20260929_WORKSHOP_PERMANENT_RESET' AND m.operational_area='WAREHOUSE' AND m.created_at<=reset.completed_at)\r\n AND (@code IS NULL OR m.qr_token=@code OR m.document_number=@code OR CONVERT(varchar(36),m.id)=@code\r\n   OR EXISTS(SELECT 1 FROM dbo.maintenance_workshop_events e JOIN dbo.maintenance_movements child ON child.id=e.movement_id\r\n     WHERE e.source_id=m.id AND (child.qr_token=@code OR child.document_number=@code OR CONCAT(child.qr_token,'-SAL')=@code OR CONCAT(child.document_number,'-SAL')=@code)))\r\nORDER BY m.created_at DESC FOR JSON PATH;";
 			string text2;
 			await using (SqlCommand cmd = new SqlCommand(cmdText, connection))
 			{
@@ -14612,6 +14872,8 @@ GROUP BY af.assigned_department;
 				string sourceSerial = null;
 				bool exists = false;
 				bool manualEntry = false;
+				bool reviewStarted = false;
+				bool markedInCondition = false;
 				TicketActionResult ticketActionResult;
 				await using (SqlCommand outgoing = new SqlCommand("DECLARE @resource nvarchar(255)=CONCAT('WorkshopStock:',@id),@lock int;\r\nEXEC @lock=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=30000;\r\nIF @lock<0 THROW 50000,N'El equipo está siendo actualizado. Inténtalo nuevamente.',1;\r\nIF OBJECT_ID(N'dbo.workshop_stock_exits',N'U') IS NOT NULL SELECT COUNT(*) FROM dbo.workshop_stock_exits WHERE stock_id=@id;", connection, tx))
 				{
@@ -14637,6 +14899,17 @@ GROUP BY af.assigned_department;
 						manualEntry = reader.GetBoolean(3);
 					}
 				}
+				if (exists && status == "RECEIVED" && (input.Action is "START_REVIEW" or "MARK_CONDITION" or "DELIVER_AS_IS"))
+				{
+					await using var review = new SqlCommand("SELECT DISTINCT action FROM dbo.maintenance_workshop_events WHERE source_id=@id AND action IN('START_REVIEW','MARK_CONDITION');", connection, tx);
+					review.Parameters.AddWithValue("@id", id);
+					await using var events = await review.ExecuteReaderAsync(ct);
+					while (await events.ReadAsync(ct))
+					{
+						reviewStarted |= events.GetString(0) == "START_REVIEW";
+						markedInCondition |= events.GetString(0) == "MARK_CONDITION";
+					}
+				}
 				if (!exists)
 				{
 					ticketActionResult2 = await Fail("FORBIDDEN", "El envío no existe o no pertenece a tu departamento.");
@@ -14652,6 +14925,20 @@ GROUP BY af.assigned_department;
 					{
 					case "RECEIVE":
 						if (status == "SENT")
+						{
+							text = "RECEIVED";
+							break;
+						}
+						goto default;
+					case "START_REVIEW":
+						if (status == "RECEIVED" && !reviewStarted)
+						{
+							text = "RECEIVED";
+							break;
+						}
+						goto default;
+					case "MARK_CONDITION":
+						if (status == "RECEIVED" && reviewStarted && !markedInCondition && !string.IsNullOrWhiteSpace(sourceSerial))
 						{
 							text = "RECEIVED";
 							break;
@@ -14756,12 +15043,27 @@ GROUP BY af.assigned_department;
 						}
 						goto default;
 					}
+					case "DELIVER_AS_IS":
+						if (status == "RECEIVED" && markedInCondition && !string.IsNullOrWhiteSpace(sourceSerial))
+						{
+							text = "DELIVERED";
+							break;
+						}
+						goto default;
 					default:
 						text = null;
 						break;
 					}
 					string next = text;
-					if (next == null)
+					if (input.Action == "MARK_CONDITION" && status == "RECEIVED" && !reviewStarted)
+					{
+						ticketActionResult2 = await Fail("VALIDATION", "Inicia la revisión en Taller antes de marcar el equipo en condiciones.");
+					}
+					else if (input.Action == "DELIVER_AS_IS" && status == "RECEIVED" && !markedInCondition)
+					{
+						ticketActionResult2 = await Fail("VALIDATION", "Marca el equipo en condiciones antes de enviarlo a Almacén.");
+					}
+					else if (next == null)
 					{
 						ticketActionResult2 = await Fail("CONFLICT", "Esta acción no corresponde al estado actual del equipo.");
 					}
@@ -14771,7 +15073,13 @@ GROUP BY af.assigned_department;
 					}
 					else
 					{
-						string note = input.Note?.Trim();
+						string note = input.Action switch
+						{
+							"START_REVIEW" => "Inicio de revisión en Taller.",
+							"MARK_CONDITION" => "Equipo revisado y en condiciones. Pendiente de envío desde Taller.",
+							"DELIVER_AS_IS" => "Equipo operativo. Enviado a Almacén sin reparación.",
+							_ => input.Note?.Trim()
+						};
 						if ((input.Action == "WORK" || input.Action == "DISCHARGE") && (note?.Length ?? 0) < 5)
 						{
 							ticketActionResult2 = await Fail("VALIDATION", "Describe el diagnóstico, trabajo realizado o resultado (mínimo 5 caracteres).");

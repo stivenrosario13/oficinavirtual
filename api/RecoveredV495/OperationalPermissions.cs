@@ -363,11 +363,18 @@ internal static class OperationalPermissions
 			case "restore":
 				return "canDeleteDocuments";
 			case "receive":
+			case "benefits-receive":
 				return "canReceiveDocuments";
 			case "move":
 			case "sign":
 				return "canSignDocuments";
 			case "approve":
+			case "benefits-send-administration":
+			case "benefits-ready":
+			case "benefits-authorize-checks":
+			case "benefits-send-cashier":
+			case "benefits-paid":
+			case "benefits-return":
 			case "reject":
 			case "correction":
 				return "canDecideDocuments";

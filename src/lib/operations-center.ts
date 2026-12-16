@@ -25,14 +25,51 @@ export type OperationsTicket = {
   subject: string;
   description: string;
   createdByName: string;
+  createdByUsername?: string | null;
   createdAt: string;
   updatedAt: string;
   ticketType: "SUPPORT" | "INTERNAL";
   assignedTeam?: "CALL_CENTER" | "TECHNICAL_FAILURE" | "TECHNICIANS" | null;
   assignedTechnicianName?: string | null;
+  assignedTechnicianId?: string | null;
   resolvedByName?: string | null;
   history?: OperationsTicketHistory[] | null;
 };
+
+export function queueUserTicketCounts(
+  members: ReadonlyArray<{ id: string; displayName: string; email: string }>,
+  tickets: readonly OperationsTicket[],
+) {
+  const normalize = (value?: string | null) => value?.trim().toLocaleLowerCase("es") || "";
+  const names = new Map<string, string | null>();
+  const accounts = new Map<string, string | null>();
+  const counts = new Map<string, { active: number; created: number; resolved: number }>();
+  function register(index: Map<string, string | null>, value: string, id: string) {
+    const key = normalize(value);
+    if (key) index.set(key, index.has(key) && index.get(key) !== id ? null : id);
+  }
+  for (const member of members) {
+    register(accounts, member.id, member.id);
+    register(accounts, member.email, member.id);
+    register(accounts, member.email.split("@")[0], member.id);
+    register(names, member.displayName, member.id);
+    counts.set(member.id, { active: 0, created: 0, resolved: 0 });
+  }
+  function increment(metric: "active" | "created" | "resolved", account?: string | null, name?: string | null) {
+    const key = normalize(account);
+    const id = key ? accounts.get(key) : names.get(normalize(name)) ?? accounts.get(normalize(name));
+    const row = id ? counts.get(id) : undefined;
+    if (row) row[metric]++;
+  }
+  for (const ticket of tickets) {
+    increment("created", ticket.createdByUsername, ticket.createdByName);
+    if (["OPEN", "PENDING", "IN_PROGRESS"].includes(ticket.status))
+      increment("active", ticket.assignedTechnicianId, ticket.assignedTechnicianName);
+    if (ticket.status === "RESOLVED" || ticket.status === "CLOSED")
+      increment("resolved", null, ticket.resolvedByName);
+  }
+  return counts;
+}
 
 export type OperationsAuditEvent = {
   reference?: string;

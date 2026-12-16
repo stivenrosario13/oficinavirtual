@@ -47,6 +47,7 @@ const browserPreviewable=(file:Pick<FileItem,'contentType'>)=>file.contentType.i
 const workspaceNames:Record<string,string>={ADMINISTRATIVE:'Administración',TECHNOLOGY:'Tecnología',GENERAL_SERVICES:'Servicios Generales',HUMAN_RESOURCES:'Recursos Humanos',WORKSHOP:"Taller",COMMUNICATION:"Comunicación",COMMERCIALIZATION:"Comercialización",TREASURY:"Tesorería",ACCOUNTING:"Contabilidad",GENERAL_AUDIT:"Auditoría General",VAULT:"Bóveda",CASHIER:"Caja",CALL_CENTER:"Call Center",TECHNICAL_FAILURE:"Avería Técnica"};
 
 export default function AdministrativeWorkspace({session,section='files',departmentCode='ADMINISTRATIVE'}:{session:PortalSession;section?:DepartmentDocumentSection;onBack?:()=>void;onOpenWarehouseRequests?:()=>void;departmentCode?:string}){
+  if(section==='forms'&&session.permissions.canViewDocuments!==true)return null;
   const departmentName=workspaceNames[departmentCode]||departmentCode;
   const canWorkshop=departmentCode!=='ADMINISTRATIVE'&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements);
   const headings={files:['Archivos y comunicaciones','Organiza documentos, consulta carpetas y comparte archivos con tu equipo.'],forms:['Formularios administrativos','Crea formularios y consulta el estado de cada solicitud.'],warehouse:['Solicitudes a Almacén','Solicita equipos y consulta su recepción, autorización y entrega.'],workshop:['Solicitudes a Taller','Consulta la recepción, reparación y seguimiento de tus equipos.']} as const;

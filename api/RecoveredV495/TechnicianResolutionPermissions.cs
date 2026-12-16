@@ -78,9 +78,9 @@ internal static class TechnicianResolutionPermissions
 				effective[item.Key] = true;
 			}
 		}
-		if (saved != null && saved.GetValueOrDefault("usesCustomizedPermissions")) return;
 		if (IsTechnician(role, team, saved))
 		{
+			effective["canAssignTickets"] = false;
 			effective["canResolveTickets"] = true;
 			effective["canViewSupportDashboard"] = true;
 			effective["profile:TECHNICIAN"] = true;

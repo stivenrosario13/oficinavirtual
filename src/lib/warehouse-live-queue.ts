@@ -1,7 +1,7 @@
 import {deviceTimestamp} from "./display";
 import {operationalQueueWindow} from "./operations-center";
 
-export type WarehouseQueueStatus="PENDING"|"AUTHORIZED"|"REJECTED";
+export type WarehouseQueueStatus="PENDING"|"RECEIVED"|"AUTHORIZED"|"REJECTED";
 
 // Route by destination, never by the sender's department or the document title.
 export function isWarehouseRequest(request:{recipientDepartment?:string|null}){
@@ -23,6 +23,7 @@ export type WarehouseQueueItem = WarehouseQueueRequest & {
 export function warehouseQueueStatus(request:Pick<WarehouseQueueRequest,"status">):WarehouseQueueStatus{
   if(request.status==="approved")return "AUTHORIZED";
   if(request.status==="rejected")return "REJECTED";
+  if(request.status==="received")return "RECEIVED";
   return "PENDING";
 }
 
@@ -39,12 +40,11 @@ export function warehouseRequestResultForOperationalDate<T extends WarehouseQueu
   if(request.status==="cancelled")return null;
   const {start,end}=operationalQueueWindow(dateValue),created=deviceTimestamp(request.createdUtc);
   if(created<start.getTime()||created>=end.getTime())return null;
-  const decision=request.decisionUtc?deviceTimestamp(request.decisionUtc):Number.NaN;
-  const decidedInWindow=Number.isFinite(decision)&&decision>=start.getTime()&&decision<=end.getTime();
   const status=warehouseQueueStatus(request);
+  const decision=request.decisionUtc?deviceTimestamp(request.decisionUtc):Number.NaN;
   return{
-    result:decidedInWindow&&status!=="PENDING"?status:"PENDING" as WarehouseQueueStatus,
-    decisionAt:decidedInWindow&&status!=="PENDING"?decision:null,
+    result:status,
+    decisionAt:Number.isFinite(decision)&&(status==="AUTHORIZED"||status==="REJECTED")?decision:null,
   };
 }
 

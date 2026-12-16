@@ -8,10 +8,11 @@ import {loadWarehouseGroups} from "@/lib/warehouse-request-groups";
 import {buildWarehouseRequestPdf} from "./warehouseRequestPdf";
 import "./warehouseRequestComposer.css";
 import SearchSelect from "./SearchSelect";
+import WarehouseAgencyExcelImport from "./WarehouseAgencyExcelImport";
 import {findVoiceAgency,parseVoiceWarehouseLines,prepareVoiceWarehouseBatch,type VoiceWarehouseBatch} from "@/lib/voice-operation-assistant";
 
 type Agency={id:string;codigo:string;terminal:string;grupo:string};
-type RequestLine={id:string;productId:string;name:string;productQuery:string;manual:boolean;quantity:number;note:string;agencyId:string;agencyQuery:string};
+type RequestLine={id:string;blockId:string;productId:string;name:string;productQuery:string;manual:boolean;quantity:number;note:string;agencyId:string};
 type AgencyFailure={department:string;category:string};
 type InventoryOption={department:string;productId:string;name:string;available:number;serials:string[];isConsumable?:boolean;warehouse:string;unitId:string;division:string;group:string;lastPurchaseDate?:string|null;tracksSerial:boolean};
 type LinkedTicket={id:string;ticketNumber:number;codigo:string;terminal:string;grupo:string;subject:string};
@@ -20,7 +21,11 @@ type WarehouseDestination='AGENCY'|'MULTI_AGENCY'|'DEPARTMENT'|'GROUP';
 type WarehouseDestinationOption={value:WarehouseDestination;label:string};
 
 const departmentNames:Record<string,string>={WAREHOUSE:"Almacén",TECHNOLOGY:"Tecnología",GENERAL_SERVICES:"Servicios Generales",HUMAN_RESOURCES:"Recursos Humanos",ADMINISTRATIVE:"Administración",SUPERVISION:"Supervisión",WORKSHOP:"Taller",COMMUNICATION:"Comunicación",COMMERCIALIZATION:"Comercialización",TREASURY:"Tesorería",ACCOUNTING:"Contabilidad",GENERAL_AUDIT:"Auditoría General",VAULT:"Bóveda",CASHIER:"Caja",CALL_CENTER:"Call Center",TECHNICAL_FAILURE:"Avería Técnica"};
-const newLine=():RequestLine=>({id:crypto.randomUUID(),productId:"",name:"",productQuery:"",manual:false,quantity:1,note:"",agencyId:"",agencyQuery:""});
+const maxRequestLines=30;
+const newLine=(blockId='',agencyId=''):RequestLine=>{
+  const id=crypto.randomUUID();
+  return {id,blockId:blockId||id,productId:'',name:'',productQuery:'',manual:false,quantity:1,note:'',agencyId};
+};
 
 export function warehouseDestinationOptions(session:Pick<PortalSession,'role'>,weekendLoan=false,linkedTicket=false):WarehouseDestinationOption[]{
   if(weekendLoan||linkedTicket)return [];
@@ -69,6 +74,13 @@ export function weekendLoanPeriodError(from:string,to:string,returnBy:string){
 
 export default function WarehouseRequestComposer({session,department,agencies:providedAgencies,linkedTicket,weekendLoan=false,initialVoiceCommand,initialVoiceBatch,autoSubmitVoice=false,onClose,onSaved}:{session:PortalSession;department:string;agencies:Agency[];linkedTicket?:LinkedTicket|null;departmentOnly?:boolean;weekendLoan?:boolean;initialVoiceCommand?:string;initialVoiceBatch?:VoiceWarehouseBatch;autoSubmitVoice?:boolean;onClose:()=>void;onSaved:(number:string)=>void|Promise<void>}){
   const submitting=useRef(false);
+  const [bulkOpen,setBulkOpen]=useState(false);
+  const bulkDepartment=session.supportTeam||session.assignedDepartment||session.supportDepartment;
+  const canImportAgencies=!linkedTicket&&!weekendLoan&&!autoSubmitVoice&&(
+    session.role==='Administrator'||
+    session.role==='Technology'&&(bulkDepartment==null||['TECHNOLOGY','TECHNICAL_FAILURE','TECHNICIANS'].includes(bulkDepartment))||
+    session.role==='Department'&&['TECHNOLOGY','TECHNICAL_FAILURE'].includes(bulkDepartment||'')
+  );
   const [loanFrom,setLoanFrom]=useState(''),[loanTo,setLoanTo]=useState(''),[loanReturn,setLoanReturn]=useState('');
   const destinationOptions=warehouseDestinationOptions(session,weekendLoan,!!linkedTicket);
   const [destination,setDestination]=useState<WarehouseDestination>(initialVoiceBatch?(initialVoiceBatch.targets.length>1?'MULTI_AGENCY':'AGENCY'):initialVoiceCommand?'AGENCY':(weekendLoan||department==='WAREHOUSE')&&!linkedTicket?'DEPARTMENT':'AGENCY');
@@ -103,11 +115,31 @@ export default function WarehouseRequestComposer({session,department,agencies:pr
   const agency=groupDestination?{id:'00000000-0000-0000-0000-000000000000',codigo:'GRUPO',terminal:`Grupo ${agencyGroup}`,grupo:agencyGroup}:internal?{id:'00000000-0000-0000-0000-000000000000',codigo:'USO INTERNO',terminal:`Departamento de ${departmentNames[department]||department}`,grupo:'Grupo Tejeda'}:agencies.find(item=>item.id===agencyId);
   useEffect(()=>{if(linkedAgency){setAgencyId(linkedAgency.id);setAgencyGroup(linkedAgency.grupo);}},[linkedAgency]);
   const officialCatalog=useMemo(()=>[...inventory].sort((a,b)=>a.group.localeCompare(b.group,"es")||a.name.localeCompare(b.name,"es")||a.productId.localeCompare(b.productId,"es")),[inventory]);
+  const productOptions=useMemo(()=>officialCatalog.map(item=>({value:item.productId,label:item.name,description:`${item.productId} · ${item.group} · ${item.available} disponible(s)`})),[officialCatalog]);
   const failureOptions=failureDepartments.filter(item=>['TECHNOLOGY','GENERAL_SERVICES'].includes(item.code));
   const agencyOptions=agencies.map(item=>({value:item.id,label:`${item.codigo} · ${item.terminal}`,description:item.grupo}));
-  useEffect(()=>{if(internal||groupDestination||linkedTicket)return;const controller=new AbortController();fetch('/api/support/catalog',{credentials:'same-origin',cache:'no-store',signal:controller.signal}).then(async response=>{if(!response.ok)throw await warehouseRequestError(response,'No se pudo cargar el catálogo de fallas.');return await response.json() as {departments:FailureDepartment[]}}).then(data=>{if(!controller.signal.aborted){setFailureDepartments(data.departments);setFailureCatalogError('');}}).catch(reason=>{if(!controller.signal.aborted)setFailureCatalogError(reason instanceof Error?reason.message:'No se pudo cargar el catálogo de fallas.')});return()=>controller.abort()},[internal,groupDestination,linkedTicket]);
+  useEffect(()=>{if(internal||groupDestination||linkedTicket)return;const controller=new AbortController();fetch('/api/support/catalog',{credentials:'same-origin',cache:'no-store',signal:controller.signal}).then(async response=>{if(!response.ok)throw await warehouseRequestError(response,'No se pudo cargar el catálogo de fallas.');const data=await response.json();if(!Array.isArray(data?.departments))throw new Error('No se pudo cargar el catálogo de fallas.');return data.departments as FailureDepartment[];}).then(departments=>{if(!controller.signal.aborted){setFailureDepartments(departments);setFailureCatalogError('');}}).catch(reason=>{if(!controller.signal.aborted)setFailureCatalogError(reason instanceof Error?reason.message:'No se pudo cargar el catálogo de fallas.')});return()=>controller.abort()},[internal,groupDestination,linkedTicket]);
   const setLine=(id:string,patch:Partial<RequestLine>)=>setLines(current=>current.map(line=>line.id===id?{...line,...patch}:line));
-  const selectLineAgency=(id:string,selectedId:string)=>{setLine(id,{agencyId:selectedId,agencyQuery:""});if(selectedId)setAgencyNumbers(current=>current[selectedId]?current:{...current,[selectedId]:Object.keys(current).length?requestNumber():number});};
+  const assignAgencyNumber=(id:string)=>{
+    if(id)setAgencyNumbers(current=>current[id]?current:{...current,[id]:Object.keys(current).length?requestNumber():number});
+  };
+  const selectBlockAgency=(blockId:string,selectedId:string)=>{
+    setLines(current=>current.map(line=>line.blockId===blockId?{...line,agencyId:selectedId}:line));
+    assignAgencyNumber(selectedId);
+  };
+  const changeDestination=(next:WarehouseDestination)=>{
+    const selectedId=next==='MULTI_AGENCY'?agencyId:'';
+    setDestination(next);
+    setAgencyGroup('');
+    setAgencyId('');
+    setLines(current=>current.map(line=>({...line,blockId:current[0].id,agencyId:selectedId})));
+    if(selectedId)assignAgencyNumber(selectedId);
+    else setAgencyFailures({});
+  };
+  const lineGroups=multipleAgencies?Object.values(lines.reduce<Record<string,RequestLine[]>>((groups,line)=>{
+    (groups[line.blockId]??=[]).push(line);
+    return groups;
+  },{})):[lines];
   const setAgencyFailure=(selectedId:string,category:string)=>setAgencyFailures(current=>({...current,[selectedId]:{...current[selectedId],category}}));
   const applyVoiceRequest=(transcript:string)=>{
     const voiceAgency=findVoiceAgency(transcript,agencies);
@@ -121,7 +153,7 @@ export default function WarehouseRequestComposer({session,department,agencies:pr
   const appliedVoiceCommand=useRef(''),autoSubmittedVoice=useRef(false);const[voiceReady,setVoiceReady]=useState(false);
   useEffect(()=>{if(!initialVoiceCommand||loadingInventory||loadingAgencies||!officialCatalog.length||!agencies.length||appliedVoiceCommand.current===initialVoiceCommand)return;appliedVoiceCommand.current=initialVoiceCommand;const result=applyVoiceRequest(initialVoiceCommand);setVoiceReady(result.startsWith('Solicitud preparada'))},[initialVoiceCommand,loadingInventory,loadingAgencies,officialCatalog.length,agencies.length]);
   const appliedVoiceBatch=useRef(false);
-  useEffect(()=>{if(!initialVoiceBatch||appliedVoiceBatch.current||loadingInventory||loadingAgencies||!officialCatalog.length||!agencies.length)return;const prepared=prepareVoiceWarehouseBatch(initialVoiceBatch,agencies.map(item=>item.id),officialCatalog.map(item=>item.productId));if(!prepared.valid){setError('La conversación de voz contiene una agencia, artículo o cantidad que ya no está disponible en el catálogo.');return}appliedVoiceBatch.current=true;setDestination(prepared.multi?'MULTI_AGENCY':'AGENCY');setAgencyId(prepared.multi?'':initialVoiceBatch.targets[0].agencyId);const numbers:Record<string,string>={};initialVoiceBatch.targets.forEach((target,index)=>{numbers[target.agencyId]=index===0?number:requestNumber()});setAgencyNumbers(numbers);setLines(prepared.lines.map(item=>({...newLine(),productId:item.productId,name:item.name,productQuery:'',manual:false,quantity:item.quantity,agencyId:item.agencyId,agencyQuery:''})));setNotes(initialVoiceBatch.transcript);setVoiceReady(true)},[initialVoiceBatch,loadingInventory,loadingAgencies,officialCatalog.length,agencies.length,number]);
+  useEffect(()=>{if(!initialVoiceBatch||appliedVoiceBatch.current||loadingInventory||loadingAgencies||!officialCatalog.length||!agencies.length)return;const prepared=prepareVoiceWarehouseBatch(initialVoiceBatch,agencies.map(item=>item.id),officialCatalog.map(item=>item.productId));if(!prepared.valid){setError('La conversación de voz contiene una agencia, artículo o cantidad que ya no está disponible en el catálogo.');return}appliedVoiceBatch.current=true;setDestination(prepared.multi?'MULTI_AGENCY':'AGENCY');setAgencyId(prepared.multi?'':initialVoiceBatch.targets[0].agencyId);const numbers:Record<string,string>={};initialVoiceBatch.targets.forEach((target,index)=>{numbers[target.agencyId]=index===0?number:requestNumber()});setAgencyNumbers(numbers);setLines(prepared.lines.map(item=>({...newLine(item.agencyId,item.agencyId),productId:item.productId,name:item.name,quantity:item.quantity})));setNotes(initialVoiceBatch.transcript);setVoiceReady(true)},[initialVoiceBatch,loadingInventory,loadingAgencies,officialCatalog.length,agencies.length,number]);
   useEffect(()=>{let cancelled=false;setLoadingInventory(true);fetch("/api/warehouse/fulfillment/inventory",{credentials:"same-origin",cache:"no-store"}).then(async response=>{if(!response.ok)throw await warehouseRequestError(response,"No se pudo consultar el inventario disponible de Almacén.");return await response.json() as InventoryOption[]}).then(rows=>{if(!cancelled){setInventory(rows);setError("")}}).catch(reason=>{if(!cancelled)setError((reason as Error).message)}).finally(()=>{if(!cancelled)setLoadingInventory(false)});return()=>{cancelled=true}},[department]);
   const stockProblem=()=>lines.some(line=>line.manual?line.name.trim().length<2:!officialCatalog.some(item=>item.productId===line.productId))?"Selecciona un artículo del catálogo o escribe el artículo que todavía no existe en inventario.":"";
   const submit=async()=>{
@@ -129,11 +161,9 @@ export default function WarehouseRequestComposer({session,department,agencies:pr
     setError("");
     const loanPeriodError=weekendLoan?weekendLoanPeriodError(loanFrom,loanTo,loanReturn):'';if(loanPeriodError){setError(loanPeriodError);return;}
     if(groupDestination&&(loadingGroups||groupError||!agencyGroups.includes(agencyGroup))){setError('Selecciona un grupo válido del listado antes de enviar.');return;}
-    const quantityGroups=multipleAgencies?Object.values(lines.reduce<Record<string,RequestLine[]>>((groups,line)=>{if(line.agencyId)(groups[line.agencyId]??=[]).push(line);return groups;},{})):[lines];
-    if(!lines.length||lines.length>30||lines.some(line=>!line.name||!Number.isInteger(line.quantity)||line.quantity<1||line.quantity>10000)||quantityGroups.some(group=>group.reduce((total,line)=>total+line.quantity,0)>10000)){setError("Completa los artículos y cantidades: máximo 10,000 unidades por solicitud y agencia.");return;}
+    if(multipleAgencies&&lineGroups.some(([line])=>!agencies.some(item=>item.id===line.agencyId))){setError('Selecciona una agencia válida para cada lista de artículos.');return;}
+    if(!lines.length||lines.some(line=>!line.name||!Number.isInteger(line.quantity)||line.quantity<1||line.quantity>10000)||lineGroups.some(group=>group.length>maxRequestLines||group.reduce((total,line)=>total+line.quantity,0)>10000)){setError(`Completa los artículos y cantidades. Cada solicitud admite hasta ${maxRequestLines} renglones y 10,000 unidades en total.`);return;}
     const inventoryError=stockProblem();if(inventoryError){setError(inventoryError);return;}
-    const lineGroups=!multipleAgencies?[[...lines]]:Object.values(lines.reduce<Record<string,RequestLine[]>>((groups,line)=>{if(line.agencyId)(groups[line.agencyId]??=[]).push(line);return groups;},{}));
-    if(multipleAgencies&&lines.some(line=>!line.agencyId||!agencies.some(item=>item.id===line.agencyId))){setError('Selecciona una agencia válida junto a cada artículo.');return;}
     const targets=lineGroups.map(group=>({agency:!multipleAgencies?agency:agencies.find(item=>item.id===group[0].agencyId),number:!multipleAgencies?number:agencyNumbers[group[0].agencyId],lines:group,failure:!internal&&!groupDestination&&!linkedTicket?agencyFailures[multipleAgencies?group[0].agencyId:agencyId]:undefined}));
     if(!targets.length||targets.some(item=>!item.agency||!item.number)){setError("Selecciona el destino que requiere los artículos.");return;}
     if(targets.some(item=>item.failure&&!failureOptions.some(dept=>dept.code===item.failure?.department&&dept.categories.some(category=>category.isActive&&category.code===item.failure?.category)))){setError("Selecciona Tecnología o Servicios Generales y una falla válida para el reemplazo.");return;}
@@ -169,7 +199,42 @@ export default function WarehouseRequestComposer({session,department,agencies:pr
     }catch(reason){setError(`${saved?`${saved} de ${targets.length} solicitudes guardadas. Puedes reintentar sin duplicarlas. `:""}${reason instanceof Error?reason.message:"No fue posible crear el comprobante PDF."}`);}finally{submitting.current=false;setBusy(false);}
   };
   useEffect(()=>{if(!autoSubmitVoice||!voiceReady||autoSubmittedVoice.current||busy||loadingInventory||loadingAgencies)return;autoSubmittedVoice.current=true;void submit()},[autoSubmitVoice,voiceReady,busy,loadingInventory,loadingAgencies,agencyId,lines]);
+  const renderFailure=(targetAgencyId:string)=>{
+    if(!targetAgencyId||internal||groupDestination||linkedTicket)return null;
+    const failure=agencyFailures[targetAgencyId];
+    const categories=failureOptions.find(item=>item.code===failure?.department)?.categories.filter(item=>item.isActive)||[];
+    return <div className="warehouse-line-failure">
+      <label className="warehouse-ticket-toggle"><input type="checkbox" checked={!!failure} disabled={busy} onChange={event=>{
+        const enabled=event.target.checked;
+        setAgencyFailures(current=>{
+          const next={...current};
+          if(enabled)next[targetAgencyId]={department:'',category:''};
+          else delete next[targetAgencyId];
+          return next;
+        });
+      }}/>Reemplazo por falla</label>
+      <small>Actívalo si estos artículos reemplazan un equipo averiado. Se creará un ticket interno para esta agencia.</small>
+      {failure&&<div className="warehouse-failure-fields">
+        <SearchSelect label="Departamento de la falla" value={failure.department} options={failureOptions.map(item=>({value:item.code,label:item.name}))} onChange={code=>setAgencyFailures(current=>({...current,[targetAgencyId]:{department:code,category:''}}))} disabled={busy} required placeholder="Tecnología o Servicios Generales"/>
+        <SearchSelect label="Falla" value={failure.category} options={categories.map(item=>({value:item.code,label:item.name}))} onChange={category=>setAgencyFailure(targetAgencyId,category)} disabled={busy||!failure.department} required placeholder="Buscar y seleccionar falla"/>
+      </div>}
+    </div>;
+  };
+  const renderArticles=(group:RequestLine[])=>group.map((line,index)=>{
+    const selected=officialCatalog.find(item=>item.productId===line.productId);
+    return <article key={line.id} className="warehouse-request-article">
+      <div className="warehouse-request-line-heading"><b>{index+1}</b><strong>Artículo {index+1}</strong><button type="button" className="remove" disabled={busy||group.length===1} onClick={()=>setLines(current=>current.filter(item=>item.id!==line.id))} aria-label={`Eliminar artículo ${index+1}`}><Trash2/></button></div>
+      <div className="warehouse-line-product"><div className="warehouse-product-field">
+        {line.manual?<label>Artículo sin existencia<input required disabled={busy} minLength={2} maxLength={100} value={line.name} onChange={event=>setLine(line.id,{name:event.target.value})} placeholder="Nombre del equipo o material"/><button type="button" disabled={busy} onClick={()=>setLine(line.id,{manual:false,name:"",productId:""})}>Volver al catálogo</button></label>:<><SearchSelect label={`Artículo ${index+1} del catálogo`} value={line.productId} options={productOptions} onChange={id=>{const product=officialCatalog.find(item=>item.productId===id);setLine(line.id,{productId:id,name:product?.name||"",quantity:1});}} disabled={busy} loading={loadingInventory} required placeholder="Buscar artículo por nombre, código o grupo"/><div className="warehouse-product-meta"><small>{selected?`${selected.available} disponible(s) · puedes solicitar aunque no haya existencia`:'Selecciona un resultado del catálogo'}</small><button type="button" disabled={busy} onClick={()=>setLine(line.id,{manual:true,productId:"",name:""})}>Solicitar artículo sin existencia</button></div></>}
+      </div>
+      <label>Cantidad<input disabled={busy} required type="number" min="1" max="10000" value={line.quantity} onChange={event=>setLine(line.id,{quantity:Number(event.target.value)})}/><small>Cantidad solicitada</small></label><label className="line-note">Observación<input disabled={busy} value={line.note} onChange={event=>setLine(line.id,{note:event.target.value})} placeholder="Detalle opcional"/></label></div>
+      {!multipleAgencies&&index===0&&renderFailure(agencyId)}
+    </article>;
+  });
+  if(bulkOpen&&canImportAgencies)return <WarehouseAgencyExcelImport session={session} department={departmentNames[department]||department}
+    nextNumber={requestNumber} onBack={()=>setBulkOpen(false)} onSaved={onSaved}/>;
   return <div className="warehouse-request-backdrop" role="presentation"><section className="warehouse-request-composer" role="dialog" aria-modal="true" aria-labelledby="warehouse-request-title"><header><div><small>SOLICITUD A ALMACÉN · PDF · TRAZABILIDAD</small><h2 id="warehouse-request-title">{weekendLoan?'Préstamo de equipos para fin de semana':'Solicitud de equipos y materiales'}</h2><p>{number} · Catálogo oficial completo, incluso artículos sin existencia.</p></div><button type="button" disabled={busy} onClick={onClose} aria-label="Cerrar"><X/></button></header>
+    {canImportAgencies&&<div className="warehouse-request-route"><button type="button" disabled={busy} onClick={()=>setBulkOpen(true)}>Importar agencias nuevas desde Excel</button></div>}
     {weekendLoan&&<fieldset className="admin-form-grid"><legend>Préstamo de Avería Técnica · Vittini</legend><label>Inicio (viernes o sábado)<input type="date" value={loanFrom} onChange={e=>setLoanFrom(e.target.value)}/></label><label>Fin (domingo)<input type="date" min={loanFrom||undefined} value={loanTo} onChange={e=>setLoanTo(e.target.value)}/></label><label>Devolución de sobrantes<input type="date" min={loanTo||undefined} value={loanReturn} onChange={e=>setLoanReturn(e.target.value)}/></label><p>Solicita los equipos para prepararlos antes del cierre de Almacén. Al terminar registra el uso por agencia y entrega los sobrantes.</p></fieldset>}
     {error&&<p className="warehouse-request-error" role="alert">{error}</p>}
     {!internal&&!groupDestination&&agencyError&&<p className="warehouse-request-error" role="alert">{agencyError}</p>}
@@ -179,42 +244,43 @@ export default function WarehouseRequestComposer({session,department,agencies:pr
     <div className="warehouse-request-route">
       <article><span>Departamento solicitante</span><strong>{departmentNames[department]||department}</strong></article>
       {isSupervisor&&linkedTicket&&<article><span>Destino de la solicitud</span><strong>Para una agencia asignada</strong></article>}
-      {!!destinationOptions.length&&<label>Destino de la solicitud<select disabled={busy} aria-label="Destino de la solicitud" value={destination} onChange={event=>{setDestination(event.target.value as WarehouseDestination);setAgencyGroup('');setAgencyId('');setLines(current=>current.map(line=>({...line,agencyId:'',agencyQuery:''})));setAgencyFailures({});}}>{destinationOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
+      {!!destinationOptions.length&&<label>Destino de la solicitud<select disabled={busy} aria-label="Destino de la solicitud" value={destination} onChange={event=>changeDestination(event.target.value as WarehouseDestination)}>{destinationOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
       {internal?<article><span>Destino · uso interno</span><strong>Departamento de {departmentNames[department]||department}</strong><small>No requiere agencia ni ticket.</small></article>:<>
         {groupDestination&&<SearchSelect label="Grupo de agencias" value={agencyGroup} options={agencyGroups.map(group=>({value:group,label:group}))} onChange={setAgencyGroup} loading={loadingGroups} disabled={busy} required placeholder="Buscar y seleccionar grupo"/>}
         {!groupDestination&&!multipleAgencies&&!linkedTicket&&<SearchSelect label="Agencia de la solicitud" value={agencyId} options={agencyOptions} onChange={id=>{setAgencyId(id);setAgencyFailures({})}} loading={loadingAgencies} disabled={busy} required placeholder="Nombre, código, terminal o grupo"/>}
         {linkedTicket&&<article><span>Agencia del ticket</span><strong>{linkedTicket.codigo} · {linkedTicket.terminal}</strong></article>}
-        {multipleAgencies&&<article><span>Varias agencias</span><strong>Agencia por artículo</strong><small>Una solicitud y un PDF por cada agencia.</small></article>}
       </>}
       <label>Prioridad<select disabled={busy} value={priority} onChange={event=>setPriority(event.target.value)}><option value="LOW">Baja</option><option value="MEDIUM">Media</option><option value="HIGH">Alta</option><option value="CRITICAL">Crítica</option></select></label>
     </div>
-    {!internal&&!linkedTicket&&<section className="warehouse-multi-agencies"><div><strong>{groupDestination?'Solicitud para el grupo':multipleAgencies?'Artículos para varias agencias':'Una agencia para todos los artículos'}</strong><small>{groupDestination?'Selecciona el grupo y los artículos que necesitas. No es necesario asignar agencias.':multipleAgencies?'Selecciona la agencia en cada artículo. Los artículos de la misma agencia se agrupan en una solicitud.':'Selecciona la agencia arriba una sola vez. Todos los artículos se enviarán para esa agencia.'}</small></div></section>}
+    {!internal&&!linkedTicket&&!multipleAgencies&&<section className="warehouse-multi-agencies"><div><strong>{groupDestination?'Solicitud para el grupo':'Una agencia para todos los artículos'}</strong><small>{groupDestination?'Selecciona el grupo y los artículos que necesitas. No es necesario asignar agencias.':'Selecciona la agencia arriba una sola vez. Todos los artículos se enviarán para esa agencia.'}</small></div></section>}
     {!internal&&!groupDestination&&!linkedTicket&&failureCatalogError&&<p className="warehouse-request-error" role="alert">{failureCatalogError}</p>}
     <section className="warehouse-request-lines">
-      <header><div><Boxes/><span><strong>Artículos solicitados</strong><small>Selecciona del catálogo o registra una necesidad que todavía no exista en inventario.</small></span></div><button type="button" disabled={busy||lines.length>=30} onClick={()=>setLines(current=>[...current,newLine()])}><Plus/>Agregar artículo</button></header>
+      <header><div><Boxes/><span><strong>{multipleAgencies?'Artículos por agencia':'Artículos solicitados'}</strong><small>{multipleAgencies?'Una solicitud y un PDF por agencia. Hasta 30 renglones por agencia.':'Selecciona del catálogo o registra una necesidad que todavía no exista en inventario.'}</small></span></div>{!multipleAgencies&&
+        <button type="button" disabled={busy||lines.length>=maxRequestLines} onClick={()=>setLines(current=>[...current,newLine()])}><Plus/>Agregar artículo</button>}</header>
       {loadingInventory&&<p>Cargando catálogo oficial…</p>}
       {!loadingInventory&&!officialCatalog.length&&<p>El catálogo no está disponible. Puedes generar el comprobante escribiendo manualmente el artículo solicitado.</p>}
-      {lines.map((line,index)=>{
-        const selected=officialCatalog.find(item=>item.productId===line.productId);
-        const targetAgencyId=multipleAgencies?line.agencyId:agencyId;
-        const firstAgencyRow=!!targetAgencyId&&(multipleAgencies?lines.findIndex(item=>item.agencyId===targetAgencyId)===index:index===0);
-        const failure=agencyFailures[targetAgencyId];
-        const failureCategories=failureOptions.find(item=>item.code===failure?.department)?.categories.filter(item=>item.isActive)||[];
-        return <article key={line.id}>
-          <div className="warehouse-request-line-heading"><b>{index+1}</b><strong>Artículo {index+1}</strong><button type="button" className="remove" disabled={busy||lines.length===1} onClick={()=>setLines(current=>current.filter(item=>item.id!==line.id))} aria-label={`Eliminar artículo ${index+1}`}><Trash2/></button></div>
-          {multipleAgencies&&<SearchSelect label={`Agencia para artículo ${index+1}`} value={line.agencyId} options={agencyOptions} onChange={id=>selectLineAgency(line.id,id)} loading={loadingAgencies} disabled={busy} required placeholder="Nombre, código, terminal o grupo"/>}
-          <div className="warehouse-line-product"><div className="warehouse-product-field">
-          {line.manual?<label>Artículo sin existencia<input required disabled={busy} minLength={2} maxLength={100} value={line.name} onChange={event=>setLine(line.id,{name:event.target.value})} placeholder="Nombre del equipo o material"/><button type="button" disabled={busy} onClick={()=>setLine(line.id,{manual:false,name:"",productId:""})}>Volver al catálogo</button></label>:<><SearchSelect label={`Artículo ${index+1} del catálogo`} value={line.productId} options={officialCatalog.map(item=>({value:item.productId,label:item.name,description:`${item.productId} · ${item.group} · ${item.available} disponible(s)`}))} onChange={id=>{const product=officialCatalog.find(item=>item.productId===id);setLine(line.id,{productId:id,name:product?.name||"",quantity:1});}} disabled={busy} loading={loadingInventory} required placeholder="Buscar artículo por nombre, código o grupo"/><div className="warehouse-product-meta"><small>{selected?`${selected.available} disponible(s) · puedes solicitar aunque no haya existencia`:'Selecciona un resultado del catálogo'}</small><button type="button" disabled={busy} onClick={()=>setLine(line.id,{manual:true,productId:"",name:""})}>Solicitar artículo sin existencia</button></div></>}
+      {multipleAgencies?lineGroups.map((group,index)=>{
+        const {blockId,agencyId:selectedId}=group[0];
+        const options=agencyOptions.filter(option=>option.value===selectedId||!lineGroups.some(([line])=>line.agencyId===option.value));
+        return <fieldset key={blockId} className="warehouse-agency-block">
+          <legend>Agencia {index+1}</legend>
+          <div className="warehouse-agency-block-controls">
+            <SearchSelect label={`Seleccionar agencia ${index+1}`} value={selectedId} options={options} onChange={id=>selectBlockAgency(blockId,id)} loading={loadingAgencies} disabled={busy} required placeholder="Nombre, código, terminal o grupo"/>
+            {lineGroups.length>1&&<button type="button" className="remove" disabled={busy} onClick={()=>setLines(current=>current.filter(line=>line.blockId!==blockId))}><Trash2/>Quitar agencia</button>}
           </div>
-          <label>Cantidad<input disabled={busy} required type="number" min="1" max="10000" value={line.quantity} onChange={event=>setLine(line.id,{quantity:Number(event.target.value)})}/><small>Cantidad solicitada</small></label><label className="line-note">Observación<input disabled={busy} value={line.note} onChange={event=>setLine(line.id,{note:event.target.value})} placeholder="Detalle opcional"/></label></div>
-          {firstAgencyRow&&!internal&&!groupDestination&&!linkedTicket&&<div className="warehouse-line-failure"><label className="warehouse-ticket-toggle"><input type="checkbox" checked={!!failure} disabled={busy} onChange={event=>{if(event.target.checked)setAgencyFailures(current=>({...current,[targetAgencyId]:{department:'',category:''}}));else setAgencyFailures(current=>{const next={...current};delete next[targetAgencyId];return next})}}/>Reemplazo por falla</label><small>Actívalo si estos artículos reemplazan un equipo averiado. Se creará un ticket interno para esta agencia.</small>{failure&&<div className="warehouse-failure-fields"><SearchSelect label={`Departamento de la falla · artículo ${index+1}`} value={failure.department} options={failureOptions.map(item=>({value:item.code,label:item.name}))} onChange={code=>setAgencyFailures(current=>({...current,[targetAgencyId]:{department:code,category:''}}))} disabled={busy} required placeholder="Tecnología o Servicios Generales"/><SearchSelect label={`Falla · artículo ${index+1}`} value={failure.category} options={failureCategories.map(item=>({value:item.code,label:item.name}))} onChange={category=>setAgencyFailure(targetAgencyId,category)} disabled={busy||!failure.department} required placeholder="Buscar y seleccionar falla"/></div>}</div>}
-          {multipleAgencies&&!!line.agencyId&&!firstAgencyRow&&<p className="warehouse-line-ticket-note">Esta agencia comparte la configuración de falla de su primer artículo.</p>}
-
-        </article>;
-      })}
+          {renderFailure(selectedId)}
+          {renderArticles(group)}
+          <button type="button" disabled={busy||!selectedId||group.length>=maxRequestLines} onClick={()=>setLines(current=>[...current,newLine(blockId,selectedId)])}><Plus/>Agregar artículo</button>
+        </fieldset>;
+      }):renderArticles(lines)}
     </section>
     <label className="warehouse-request-notes">Motivo general y observaciones<textarea disabled={busy} maxLength={2000} value={notes} onChange={event=>setNotes(event.target.value)} placeholder={internal?'Explica qué necesita tu departamento.':groupDestination?'Explica qué necesita el grupo.':'Explica qué necesita la agencia y cualquier instrucción para Almacén.'}/></label>
     <div className="warehouse-request-flow"><PackagePlus/><span><strong>Solicitud de equipos y materiales</strong><small>Almacén entregará lo disponible y conservará pendiente lo que deba encargarse.</small></span></div>
-    <footer><button type="button" disabled={busy} onClick={onClose}>Cancelar</button><span><FileText/>Se generará el PDF aunque el artículo no tenga existencia</span><button type="button" className="primary" disabled={busy||loadingInventory} onClick={()=>void submit()}><Send/>{busy?"Generando y enviando…":"Enviar solicitud"}</button></footer>
+    <footer className={multipleAgencies?'warehouse-multi-agency-footer':undefined}>
+      <button type="button" disabled={busy} onClick={onClose}>Cancelar</button>
+      <span><FileText/>Se generará el PDF aunque el artículo no tenga existencia</span>
+      {multipleAgencies&&<button type="button" className="warehouse-add-agency" disabled={busy||lineGroups.length>=agencyOptions.length} onClick={()=>setLines(current=>[...current,newLine()])}><Plus/>Agregar agencia</button>}
+      <button type="button" className="primary" disabled={busy||loadingInventory} onClick={()=>void submit()}><Send/>{busy?"Generando y enviando…":"Enviar solicitud"}</button>
+    </footer>
   </section></div>;
 }

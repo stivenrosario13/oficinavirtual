@@ -514,6 +514,10 @@ try
   Check(await db.WarehouseCanonicalRequest(request,administrative,"Administración",ct) is not null,"Administration retains group requests");
   Check(await db.WarehouseCanonicalRequest(request with{AgencyId=Guid.Parse("11111111-1111-1111-1111-111111111111"),DestinationType="AGENCY"},administrative,"Administración",ct) is not null,"Administration retains agency requests");
   Check(await db.WarehouseCanonicalRequest(request with{DestinationType="DEPARTMENT"},administrative,"Administración",ct) is not null,"Administration requests own department");
+  await Exec(connection,"INSERT admin_user_groups VALUES('sandra',N'Grupo QA');");
+  Check((await db.WarehouseRequestGroups(administrative,ct)).SequenceEqual(["Grupo QA"]),"Assigned groups limit the administrative group picker");
+  Check(await db.WarehouseCanonicalRequest(request with{AgencyId=Guid.Parse("11111111-1111-1111-1111-111111111111"),DestinationType="AGENCY"},administrative,"Administración",ct) is not null,"Administrative user requests an assigned agency");
+  Check(await db.WarehouseCanonicalRequest(request with{AgencyId=Guid.Parse("22222222-2222-2222-2222-222222222222"),DestinationType="AGENCY"},administrative,"Administración",ct) is null,"Administrative user cannot request an unassigned agency after receiving group scope");
   Console.WriteLine($"SUCCESS {checks} destination scope checks");return;
  }
  if(args.Contains("--department-substitution-only")){

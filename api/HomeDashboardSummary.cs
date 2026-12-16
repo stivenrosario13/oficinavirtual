@@ -27,7 +27,26 @@ sealed partial class Database
             SELECT t.id FROM dbo.support_tickets t INNER JOIN dbo.agencies a ON a.id=t.agency_id
             WHERE @administrator=1
                OR (@groupSupervisor=1 AND (LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)) OR (t.created_by_user_id=@userId AND EXISTS(SELECT 1 FROM dbo.admin_user_groups ug WHERE ug.user_id=@userId AND ug.group_name=a.grupo))))
-               OR (@department<>'' AND (LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)) OR (@supportTeam<>'TECHNICIANS' AND @canAssign=1 AND ((@supportTeam='CALL_CENTER' AND t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER') OR (@supportTeam='TECHNICAL_FAILURE' AND t.assigned_department='TECHNOLOGY' AND t.assigned_team='TECHNICAL_FAILURE') OR (@supportTeam NOT IN('CALL_CENTER','TECHNICAL_FAILURE') AND (t.assigned_department=@department OR EXISTS(SELECT 1 FROM dbo.support_ticket_shares s WHERE s.ticket_id=t.id AND s.department_code=@department))))));
+               OR (
+                 @department<>'' AND (
+                   LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId))
+                   OR (
+                     @supportTeam<>'TECHNICIANS' AND @canAssign=1 AND (
+                       (@supportTeam='CALL_CENTER' AND t.assigned_department='TECHNOLOGY' AND t.assigned_team='CALL_CENTER')
+                       OR (@supportTeam='TECHNICAL_FAILURE' AND t.assigned_department='TECHNOLOGY' AND t.assigned_team='TECHNICAL_FAILURE')
+                       OR (
+                         @supportTeam NOT IN('CALL_CENTER','TECHNICAL_FAILURE') AND (
+                           t.assigned_department=@department
+                           OR EXISTS(
+                             SELECT 1 FROM dbo.support_ticket_shares s
+                             WHERE s.ticket_id=t.id AND s.department_code=@department
+                           )
+                         )
+                       )
+                     )
+                   )
+                 )
+               );
 
             SELECT region,SUM(tickets),SUM(findings) FROM (
               SELECT {region} region,1 tickets,0 findings
@@ -43,7 +62,7 @@ sealed partial class Database
             FROM dbo.support_tickets t INNER JOIN @visible v ON v.id=t.id INNER JOIN dbo.agencies a ON a.id=t.agency_id
             ORDER BY t.updated_at DESC,t.ticket_number DESC;
             """;
-        await using var command = new SqlCommand(sql, connection);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 8 };
         command.Parameters.AddWithValue("@administrator", role == "Administrator" ? 1 : 0);
         command.Parameters.AddWithValue("@groupSupervisor", role == "GroupAdministrator" ? 1 : 0);
         command.Parameters.AddWithValue("@department", DepartmentForRole(role));

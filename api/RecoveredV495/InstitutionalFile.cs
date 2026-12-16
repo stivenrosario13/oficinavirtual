@@ -122,6 +122,8 @@ internal sealed class InstitutionalFile
 
 	public AdministrativeRequestInfo? AdministrativeRequest { get; set; }
 
+	public BenefitsWorkflowView? BenefitsWorkflow { get; set; }
+
 	public bool AdministrativeRegistrationOnly
 	{
 		get
@@ -138,7 +140,10 @@ internal sealed class InstitutionalFile
 
 	public bool CanEditAdministrativeForm { get; set; }
 
+	public bool CanAuthorizeAdministrativeRequest { get; set; }
+
 	public bool CanDecideIncidentTickets { get; set; }
+	public int IncidentDecisionStage { get; set; }
 
 	public AdministrativeDeliveryInfo? AdministrativeDelivery { get; set; }
 
@@ -156,9 +161,11 @@ internal sealed class InstitutionalFile
 
 	public bool CanAuthorizeWarehouseRequest { get; set; }
 
+	public bool FilePreviewAvailable { get; set; } = true;
+
 	public string FileUrl => $"/api/institutional-documents/{Id}/preview";
 
-	private static bool SameUser(string? left, string? right)
+	internal static bool SameUser(string? left, string? right)
 	{
 		return string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
 	}
@@ -192,7 +199,7 @@ internal sealed class InstitutionalFile
 	{
 		if (AdministrativeRequest?.FormType == "INCIDENT_REPORT" && AdministrativeProfiles.CanDecideIncidentTickets(a))
 		{
-			return true;
+			return AdministrativeProfiles.IncidentDecisionStage(a) != 2;
 		}
 		if ((RecipientUserName != null) ? SameUser(RecipientUserName, a.Id) : string.Equals(RecipientDepartment, a.Department, StringComparison.OrdinalIgnoreCase))
 		{
@@ -225,7 +232,30 @@ internal sealed class InstitutionalFile
 
 	public bool Accessible(DocumentActor a)
 	{
+		if (IsAnotherSupervisorsAdministrativeRequest(a)) return false;
+		if (a.Allowed && !a.WarehouseRequestOnly && !Trashed && Status != "draft" && Area == "communications" &&
+			AdministrativeRequest is { } request && AdministrativeProfiles.CanRead(a, request) &&
+			(AdministrativeProfiles.IsCommonForm(request) || a.Role == "Administrator" && AdministrativeProfiles.IsContractForm(request))) return true;
+		return AccessibleForChanges(a);
+	}
+
+	public bool AccessibleForChanges(DocumentActor a)
+	{
+		if (IsAnotherSupervisorsAdministrativeRequest(a)) return false;
+		if (LaborBenefitsWorkflow.Applies(this)) return LaborBenefitsWorkflow.CanAccess(this, a);
 		AdministrativeFuel.Normalize(this);
+		if (AdministrativeRequest is { } request && Area == "communications")
+		{
+			if (!a.Allowed || a.WarehouseRequestOnly || !AdministrativeProfiles.CanRead(a, request)) return false;
+			if (SameUser(OwnerUserName, a.Id)) return true;
+			if (Trashed || Status == "draft") return false;
+			if (RecipientUserName is not null && SameUser(RecipientUserName, a.Id)) return true;
+			if (SharedWith.Any(share => share.RecipientUserName is not null && SameUser(share.RecipientUserName, a.Id))) return true;
+			if (request.FormType == "INCIDENT_REPORT" && AdministrativeProfiles.CanDecideIncidentTickets(a) &&
+				(a.CanProcessAdministrative && AdministrativeProfiles.IsIncidentOperator(a.Login, a.Name) || AdministrativeProfiles.HasIncidentOnlyGrant(a.Login))) return true;
+			return a.HasAdministrativeRoutingDepartment && a.CanProcessAdministrative &&
+				(RecipientUserName is null && string.Equals(RecipientDepartment, a.Department, StringComparison.OrdinalIgnoreCase) || Shared(a));
+		}
 		if (a.Allowed && (Area != "files" || !FolderId.HasValue || FolderReadAllowed) && (!a.WarehouseRequestOnly || (SameUser(OwnerUserName, a.Id) && (object)WarehouseRequest != null && RecipientDepartment == "Almacén")) && ((object)AdministrativeRequest == null || AdministrativeProfiles.CanRead(a, AdministrativeRequest)) && (!a.WarehouseRequestsBlocked || ((object)WarehouseRequest == null && (!(Area == "communications") || !(Channel == "requirements") || !(RecipientDepartment == "Almacén")))))
 		{
 			if ((object)AdministrativeRequest == null || !(RecipientDepartment == "Administración"))
@@ -261,16 +291,26 @@ internal sealed class InstitutionalFile
 		return false;
 	}
 
+	private bool IsAnotherSupervisorsAdministrativeRequest(DocumentActor actor) =>
+		actor.Role == "GroupAdministrator" && AdministrativeRequest is not null && !SameUser(OwnerUserName, actor.Id);
+
 	public InstitutionalFile For(DocumentActor a)
 	{
+		if (LaborBenefitsWorkflow.Applies(this))
+		{
+			Status = LaborBenefitsWorkflow.State(this);
+			BenefitsWorkflow = LaborBenefitsWorkflow.View(this, a);
+		}
 		AdministrativeFuel.Normalize(this);
 		CanEditAdministrativeForm = AdministrativeFormEditing.CanEdit(this, a);
-		CanDecideIncidentTickets = AdministrativeRequest?.FormType == "INCIDENT_REPORT" && AdministrativeProfiles.CanDecideIncidentTickets(a);
+		CanAuthorizeAdministrativeRequest = AdministrativeRequest is not { } request || AdministrativeProfiles.CanAuthorize(a, request);
+		IncidentDecisionStage = AdministrativeRequest?.FormType == "INCIDENT_REPORT" ? AdministrativeProfiles.IncidentDecisionStage(a) : 0;
+		CanDecideIncidentTickets = IncidentDecisionStage > 0;
 		CanEditWarehouseRequest = WarehouseRequestEditing.CanEdit(this, a);
 		NormalizeWarehouseReceiptState();
 		CanAuthorizeWarehouseRequest = a.Manager && !a.WarehouseRequestOnly && a.WarehouseAuthorize && !Trashed && Channel == "requirements" && RecipientDepartment == "Almacén" && AwaitingWarehouseAuthorization();
 		IsOwner = SameUser(OwnerUserName, a.Id);
-		IsRecipient = Recipient(a) || (a.Manager && RecipientDepartment == "Almacén");
+		IsRecipient = (AdministrativeRequest is null || AccessibleForChanges(a)) && (Recipient(a) || (a.Manager && RecipientDepartment == "Almacén"));
 		CanMove = SameUser(ReceivedByUserName, a.Id);
 		CanEdit = !Trashed && !ReceivedUtc.HasValue && (IsOwner || SharedWith.Any((DocumentAccess s) => s.CanEdit && ((s.RecipientUserName == null) ? string.Equals(s.RecipientDepartment, a.Department, StringComparison.OrdinalIgnoreCase) : SameUser(s.RecipientUserName, a.Id))));
 		string role = a.Role;

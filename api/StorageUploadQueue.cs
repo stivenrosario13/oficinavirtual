@@ -78,6 +78,7 @@ sealed class StorageUploadQueue : IStorageUploadQueue
     StorageQueueControl Control() => File.Exists(Path.Combine(Root, "control.json")) ? Load<StorageQueueControl>(Path.Combine(Root, "control.json")) : new();
     void SaveControl(StorageQueueControl control) => Save(Path.Combine(Root, "control.json"), control);
     IEnumerable<StorageQueueItem> Items() => Directory.EnumerateFiles(jobs, "*.json").Select(Load<StorageQueueItem>);
+    public bool ProviderBlocked => Control().Blocked;
     public async Task<StorageReference> Enqueue(byte[] bytes, string mime, string kind, CancellationToken ct)
     {
         var limit = mime == "application/pdf" ? 50 * 1024 * 1024 : 25 * 1024 * 1024;
@@ -170,7 +171,7 @@ sealed class StorageUploadQueue : IStorageUploadQueue
     public bool Resume()
     {
         using var lease = Lease("worker"); if (lease is null) return false;
-        var control = Control(); control.Blocked = false; SaveControl(control);
+        var control = Control(); control.Blocked = false;if(control.ProviderRetryUntil<=now())control.NextAttempt=default; SaveControl(control);
         // Preserve Retry-After even when the operator clicks repeatedly.
         return true;
     }
@@ -185,7 +186,22 @@ sealed class StorageUploadQueue : IStorageUploadQueue
     {
         using var lease = Lease("worker"); if (lease is null) return false;
         var control = Control(); var current = now();
-        if (control.Blocked || control.NextAttempt > current || control.NextUpload > current) return false;
+        if (control.Blocked)
+        {
+            if(control.NextAttempt>current)return false;
+            try
+            {
+                await StorageFiles.Required().WhoAmI(ct,true);
+                control.Blocked=false;control.NextAttempt=default;control.Message=null;control.UsageCheckedAt=default;SaveControl(control);
+            }
+            catch(StorageServiceException error)
+            {
+                control.NextAttempt=current.AddMinutes(1);
+                control.Message=error.Message+" Los archivos nuevos se guardan temporalmente en SQL; la conexión se comprobará de nuevo automáticamente.";
+                SaveControl(control);return false;
+            }
+        }
+        if (control.NextAttempt > current || control.NextUpload > current) return false;
         var item = Items().Where(x => x.Remote is null && x.State != "review" && x.NextAttempt <= current).OrderBy(x => x.CreatedAt).FirstOrDefault();
         if (item is null) return false;
         try
@@ -238,7 +254,7 @@ sealed class StorageUploadQueue : IStorageUploadQueue
                 if(e.RetryAfter is TimeSpan providerWait&&providerWait>TimeSpan.Zero)control.ProviderRetryUntil=now().Add(providerWait);
                 control.NextAttempt = now().Add(backoff); item.NextAttempt = control.NextAttempt; control.Message = e.Message + " Los pendientes están conservados y se reintentarán automáticamente.";
             }
-            else if (e.Status == 503 && e.Code != "STORAGE_VERIFY") { control.Blocked = true; control.Message = e.Message + " Corrige la configuración y pulsa Reanudar cola."; }
+            else if (e.Status == 503 && e.Code != "STORAGE_VERIFY") { control.Blocked = true; control.NextAttempt=now().AddMinutes(1); control.Message = e.Message + " Los archivos nuevos se guardarán temporalmente en SQL y la conexión se comprobará de nuevo automáticamente."; }
             else item.State = "review";
             Save(JobPath(item.Id), item); SaveControl(control); return false;
         }

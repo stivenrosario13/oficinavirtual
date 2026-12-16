@@ -1,26 +1,32 @@
 import {isGasolineRecord} from '@/lib/administrative-fuel';
+import {buildBenefitsSealedCopy,regenerateLaborBenefitsPdf} from '@/lib/labor-benefits-pdf';
+import {isLaborBenefits,benefitsSealLabel} from '@/lib/labor-benefits-workflow';
 import type {PDFPage} from 'pdf-lib';
 
 import type {DocumentDetail} from './DocumentSystemModule';
 
 
-import {administrativeSealLayout,administrativeCustodyLayout,administrativeFormSealSpaces} from './administrativeSealLayout';
+import {administrativeSealLayout,administrativeCustodyLayout} from './administrativeSealLayout';
+import {addLegacyAdministrativeSealPage} from './administrativeLegacySealPage';
 import {buildWarehouseRequestDocument} from './warehouseRequestPdf';
+import {drawIncidentDecisionSeals,type IncidentSealDesign} from './incidentDecisionSeals';
 
 export async function buildReceiptCopy(original:Uint8Array,item:DocumentDetail,logo:string,origin:string){
+ const benefitsCopy=await buildBenefitsSealedCopy(original,item,logo,origin);
+ if(benefitsCopy)return benefitsCopy;
  if(isGasolineRecord(item)){
   const [{administrativeDraftFromDocument},{prepareAdministrativeForm},{buildAdministrativeFormPdf}]=await Promise.all([import('@/lib/administrative-form-save'),import('@/lib/administrative-form-data'),import('./administrativeFormPdf')]);
   const draft=administrativeDraftFromDocument(item),prepared=prepareAdministrativeForm('fuel_log',draft.values,draft.rows,draft.phones,item.department,{displayName:item.ownerDisplayName});
   return new Uint8Array(await buildAdministrativeFormPdf({registrationOnly:true,number:item.administrativeRequest!.number,title:prepared.title,subtitle:prepared.subtitle,department:item.department,createdBy:item.ownerDisplayName,createdByLogin:item.ownerLogin||'',responsible:draft.values.fuelOwner||item.ownerDisplayName,target:prepared.target,fields:prepared.fields,tables:prepared.tables,bodySections:prepared.bodySections,notes:prepared.reason,logoData:logo,origin,createdAt:new Date(item.createdUtc)}));
  }
  const [{PDFDocument,StandardFonts,rgb},{default:QRCode},{drawWarehouseAssignedSerials},{drawWarehouseCustodySeal}]=await Promise.all([import('pdf-lib'),import('qrcode'),import('./warehouseAssignedSerialPdf'),import('./warehouseCustodySealPdf')]);
- let source=original;
+ let source=await regenerateLaborBenefitsPdf(original,item,logo,origin);
  if(item.administrativeRequest?.formType==='INCIDENT_REPORT'){
   const [{administrativeDraftFromDocument},{prepareAdministrativeForm},{buildAdministrativeFormPdf}]=await Promise.all([import('@/lib/administrative-form-save'),import('@/lib/administrative-form-data'),import('./administrativeFormPdf')]);
   const draft=administrativeDraftFromDocument(item),prepared=prepareAdministrativeForm('incident_report',draft.values,draft.rows,draft.phones,item.department,{displayName:item.ownerDisplayName});
   source=new Uint8Array(await buildAdministrativeFormPdf({detailsOnlyAfterFirstPage:true,hideCustodySpaces:true,number:item.administrativeRequest.number,title:prepared.title,subtitle:prepared.subtitle,department:item.department,createdBy:item.ownerDisplayName,createdByLogin:item.ownerLogin||'',responsible:draft.values.preparedBy||item.ownerDisplayName,target:prepared.target,fields:prepared.fields,tables:prepared.tables,bodySections:prepared.bodySections,notes:prepared.reason,logoData:logo,origin,createdAt:new Date(item.createdUtc)}));
  }
- const pdf=await PDFDocument.load(source);
+ const pdf=await addLegacyAdministrativeSealPage(await PDFDocument.load(source),item,logo,origin,bytes=>PDFDocument.load(bytes));
  const subject=pdf.getSubject()||'';
  const administrativeRequest=!!item.administrativeRequest||/REAL-ADMINISTRATIVE-(?:REQUEST-V372|FORM-V376)/.test(subject);
  const warehouseRequest=!administrativeRequest&&/REAL-WAREHOUSE-REQUEST-V319/.test(subject),structuredRequest=warehouseRequest||administrativeRequest;
@@ -77,33 +83,37 @@ export async function buildReceiptCopy(original:Uint8Array,item:DocumentDetail,l
  const receivedTime=new Date(item.receivedUtc||item.decisionUtc||item.createdUtc).toLocaleString('es-DO',{timeZone:'America/Santo_Domingo'}),blue=rgb(.025,.34,.65);
  const finalDecision=item.status==='approved'||item.status==='rejected'||item.status==='cancelled';
  const administrativeWithdrawal=administrativeRequest&&item.administrativeRequest?.formType!=='INCIDENT_REPORT';
- const sealLabel=item.status==='cancelled'?'ANULADO':item.status==='approved'&&(item.warehouseAssigned?.length||administrativeWithdrawal)?'AUTORIZADO A RETIRAR':item.status==='approved'?'AUTORIZADO':item.status==='rejected'?'RECHAZADO':'RECIBIDO';
+ const sealLabel=isLaborBenefits(item)?benefitsSealLabel(item.status):item.status==='cancelled'?'ANULADO':item.status==='approved'&&(item.warehouseAssigned?.length||administrativeWithdrawal)?'AUTORIZADO A RETIRAR':item.status==='approved'?'AUTORIZADO':item.status==='rejected'?'RECHAZADO':'RECIBIDO';
  const sealColor=item.status==='approved'?rgb(.035,.48,.32):(item.status==='rejected'||item.status==='cancelled')?rgb(.68,.10,.18):blue;
  const pale=item.status==='approved'?rgb(.93,.99,.96):(item.status==='rejected'||item.status==='cancelled')?rgb(1,.95,.96):rgb(.96,.985,1);
  const sealTime=new Date(finalDecision&&item.decisionUtc?item.decisionUtc:(item.receivedUtc||item.createdUtc)).toLocaleString('es-DO',{timeZone:'America/Santo_Domingo'});
  const sealActor=finalDecision?(item.decisionBy||item.receiverDisplayName||'Usuario no registrado'):(item.receiverDisplayName||'Nombre no registrado');
  const fit=(value:string,size:number,max:number)=>{let result=safe(value);while(font.widthOfTextAtSize(result,size)>max&&result.length>1)result=result.slice(0,-1);return result};
- const drawRequestStatusSeal=(target:PDFPage,sealX:number,sealY:number,sealW:number,sealH:number)=>{
-  target.drawRectangle({x:sealX,y:sealY,width:sealW,height:sealH,color:rgb(1,1,1),borderColor:sealColor,borderWidth:2});target.drawRectangle({x:sealX+3,y:sealY+3,width:sealW-6,height:sealH-6,borderColor:sealColor,borderWidth:.7});
-  target.drawRectangle({x:sealX+5,y:sealY+sealH-32,width:sealW-10,height:25,color:pale});target.drawImage(brand,{x:sealX+10,y:sealY+sealH-27,width:40,height:15});
-  target.drawText('GRUPO TEJEDA',{x:sealX+56,y:sealY+sealH-18,size:10.5,font:bold,color:navy});target.drawText('CONTROL INSTITUCIONAL',{x:sealX+56,y:sealY+sealH-27,size:6.2,font:bold,color:sealColor});
-  const iconX=sealX+sealW-78,iconY=sealY+sealH-19;target.drawCircle({x:iconX,y:iconY,size:8,color:sealColor});
-  if(item.status==='approved'){target.drawLine({start:{x:iconX-4,y:iconY},end:{x:iconX-1,y:iconY-3},thickness:2,color:rgb(1,1,1)});target.drawLine({start:{x:iconX-1,y:iconY-3},end:{x:iconX+5,y:iconY+4},thickness:2,color:rgb(1,1,1)})}
-  else if(item.status==='rejected'||item.status==='cancelled'){target.drawLine({start:{x:iconX-4,y:iconY-4},end:{x:iconX+4,y:iconY+4},thickness:2,color:rgb(1,1,1)});target.drawLine({start:{x:iconX-4,y:iconY+4},end:{x:iconX+4,y:iconY-4},thickness:2,color:rgb(1,1,1)})}
+ const drawRequestStatusSeal=(target:PDFPage,sealX:number,sealY:number,sealW:number,sealH:number,design?:IncidentSealDesign)=>{
+  const status=design?.status??item.status;
+  const border=design?(status==='approved'?rgb(.035,.48,.32):status==='rejected'?rgb(.68,.10,.18):blue):sealColor;
+  const fill=design?(status==='approved'?rgb(.93,.99,.96):status==='rejected'?rgb(1,.95,.96):rgb(.96,.985,1)):pale;
+  const label=design?.label??sealLabel;
+  target.drawRectangle({x:sealX,y:sealY,width:sealW,height:sealH,color:rgb(1,1,1),borderColor:border,borderWidth:2});target.drawRectangle({x:sealX+3,y:sealY+3,width:sealW-6,height:sealH-6,borderColor:border,borderWidth:.7});
+  target.drawRectangle({x:sealX+5,y:sealY+sealH-32,width:sealW-10,height:25,color:fill});target.drawImage(brand,{x:sealX+10,y:sealY+sealH-27,width:40,height:15});
+  target.drawText('GRUPO TEJEDA',{x:sealX+56,y:sealY+sealH-18,size:10.5,font:bold,color:navy});target.drawText('CONTROL INSTITUCIONAL',{x:sealX+56,y:sealY+sealH-27,size:6.2,font:bold,color:border});
+  const iconX=sealX+sealW-78,iconY=sealY+sealH-19;target.drawCircle({x:iconX,y:iconY,size:8,color:border});
+  if(status==='approved'){target.drawLine({start:{x:iconX-4,y:iconY},end:{x:iconX-1,y:iconY-3},thickness:2,color:rgb(1,1,1)});target.drawLine({start:{x:iconX-1,y:iconY-3},end:{x:iconX+5,y:iconY+4},thickness:2,color:rgb(1,1,1)})}
+  else if(status==='rejected'||status==='cancelled'){target.drawLine({start:{x:iconX-4,y:iconY-4},end:{x:iconX+4,y:iconY+4},thickness:2,color:rgb(1,1,1)});target.drawLine({start:{x:iconX-4,y:iconY+4},end:{x:iconX+4,y:iconY-4},thickness:2,color:rgb(1,1,1)})}
   else target.drawText('R',{x:iconX-3.4,y:iconY-3.5,size:9,font:bold,color:rgb(1,1,1)});
-  if(sealLabel==='AUTORIZADO A RETIRAR'){
+  if(label==='AUTORIZADO A RETIRAR'){
    const labelX=iconX+12,labelWidth=sealX+sealW-8-labelX;
    const size=Math.min(8.5,labelWidth/bold.widthOfTextAtSize('AUTORIZADO',1));
-   target.drawText('AUTORIZADO',{x:labelX,y:sealY+sealH-17,size,font:bold,color:sealColor});
-   target.drawText('A RETIRAR',{x:labelX,y:sealY+sealH-27,size,font:bold,color:sealColor});
+   target.drawText('AUTORIZADO',{x:labelX,y:sealY+sealH-17,size,font:bold,color:border});
+   target.drawText('A RETIRAR',{x:labelX,y:sealY+sealH-27,size,font:bold,color:border});
   }else{
-   const sealSize=sealLabel.length>8?9:11.5;
-   target.drawText(sealLabel,{x:iconX+12,y:sealY+sealH-22,size:sealSize,font:bold,color:sealColor});
+   const sealSize=label.length>8?9:11.5;
+   target.drawText(label,{x:iconX+12,y:sealY+sealH-22,size:sealSize,font:bold,color:border});
   }
-  target.drawLine({start:{x:sealX+8,y:sealY+sealH-38},end:{x:sealX+sealW-8,y:sealY+sealH-38},thickness:1.1,color:sealColor});
-  target.drawText(fit(sealActor,8.5,sealW-70),{x:sealX+10,y:sealY+sealH-52,size:8.5,font:bold,color:navy});
-  target.drawText(fit(finalDecision?`Decisión: ${sealLabel}`:`Usuario: ${item.receiverLogin||'No registrado'}`,7.4,sealW-70),{x:sealX+10,y:sealY+sealH-66,size:7.4,font,color:sealColor});
-  target.drawText(fit(`Fecha y hora: ${sealTime}`,7.2,sealW-70),{x:sealX+10,y:sealY+sealH-79,size:7.2,font,color:sealColor});
+  target.drawLine({start:{x:sealX+8,y:sealY+sealH-38},end:{x:sealX+sealW-8,y:sealY+sealH-38},thickness:1.1,color:border});
+  target.drawText(fit(design?.actor??sealActor,8.5,sealW-70),{x:sealX+10,y:sealY+sealH-52,size:8.5,font:bold,color:navy});
+  target.drawText(fit(design?.detail??(finalDecision?`Decisión: ${sealLabel}`:`Usuario: ${item.receiverLogin||'No registrado'}`),7.4,sealW-70),{x:sealX+10,y:sealY+sealH-66,size:7.4,font,color:border});
+  target.drawText(fit(`Fecha y hora: ${design?.time??sealTime}`,7.2,sealW-70),{x:sealX+10,y:sealY+sealH-79,size:7.2,font,color:border});
   target.drawText(fit(`Código: ${item.receiptCode||''}`,6.4,sealW-66),{x:sealX+10,y:sealY+8,size:6.4,font:bold,color:navy});target.drawImage(qr,{x:sealX+sealW-54,y:sealY+7,width:44,height:44});
  };
 
@@ -125,30 +135,14 @@ export async function buildReceiptCopy(original:Uint8Array,item:DocumentDetail,l
 
  if(administrativeRequest){
   const reserved=administrativeSealLayout(subject,pdf.getPages().map(p=>p.getSize()));
-  let custody=administrativeCustodyLayout(subject,pdf.getPages().map(p=>p.getSize()));
+  if (item.administrativeRequest?.formType === 'INCIDENT_REPORT' &&
+      reserved&&drawIncidentDecisionSeals(pdf.getPage(reserved.page),item.administrativeRequest.formData,reserved,rgb,item.status,drawRequestStatusSeal)) return await saveCopy();
+  const custody=administrativeCustodyLayout(subject,pdf.getPages().map(p=>p.getSize()));
   const delivery=item.administrativeDelivery;
-  if(reserved?.page===0&&(!delivery||custody)){
-   drawRequestStatusSeal(page,reserved.x,reserved.y,reserved.width,reserved.height);
-  }else{
-   // Historical PDFs keep their body and original footer. Insert the stamp
-   // section inside the first-page form, above that footer, never below it.
-   const footerHeight=15*mm,bodyHeight=height-footerHeight;
-   const body=await pdf.embedPage(page,{left:0,bottom:footerHeight,right:width,top:height});
-   const footer=await pdf.embedPage(page,{left:0,bottom:0,right:width,top:footerHeight});
-   const scale=170*mm/bodyHeight;
-   pdf.removePage(0);page=pdf.insertPage(0,[width,height]);
-   page.drawPage(body,{x:(width-width*scale)/2,y:height-170*mm,width:width*scale,height:170*mm});
-   page.drawPage(footer,{x:0,y:0,width,height:footerHeight});
-   page.drawRectangle({x:12*mm,y:height-181.5*mm,width:186*mm,height:7.5*mm,color:rgb(.937,.969,.984)});
-   page.drawText('CONTROL DE AUTORIZACION, ENTREGA Y RECEPCION',{x:16*mm,y:height-179*mm,size:7,font:bold,color:navy});
-   const boxes=Object.fromEntries(Object.entries(administrativeFormSealSpaces).map(([key,b])=>[key,{page:0,x:b.x*mm,y:height-(b.top+b.height)*mm,width:b.width*mm,height:b.height*mm}]));
-   for(const key of ['delivery','receipt']){const b=boxes[key];page.drawRectangle({...b,borderColor:rgb(.75,.81,.85),borderWidth:.7});page.drawText(key==='delivery'?'SELLO DE ENTREGA':'SELLO DE RECIBIDO',{x:b.x+9*mm,y:b.y+b.height/2,size:7,font,color:muted});}
-   custody={delivery:boxes.delivery,receipt:boxes.receipt};
-   const b=boxes.status;drawRequestStatusSeal(page,b.x,b.y,b.width,b.height);
-  }
-  if(delivery){
+  if(reserved)drawRequestStatusSeal(pdf.getPage(reserved.page),reserved.x,reserved.y,reserved.width,reserved.height);
+  if(delivery&&custody){
    const time=new Date(delivery.at).toLocaleString('es-DO',{timeZone:'America/Santo_Domingo'});
-   for(const[index,seal]of[{status:'ENTREGADO' as const,name:delivery.deliveredBy,login:delivery.deliveredLogin},{status:'RECIBIDO' as const,name:delivery.receivedBy,login:'Custodia administrativa'}].entries()){const b=index===0?custody!.delivery:custody!.receipt;drawWarehouseCustodySeal(page,{...seal,time,number:delivery.number},b.x,b.y,b.width,b.height,font,bold,brand,'ADMINISTRACION');}
+   for(const[index,seal]of[{status:'ENTREGADO' as const,name:delivery.deliveredBy,login:delivery.deliveredLogin},{status:'RECIBIDO' as const,name:delivery.receivedBy,login:'Custodia administrativa'}].entries()){const b=index===0?custody.delivery:custody.receipt;drawWarehouseCustodySeal(pdf.getPage(b.page),{...seal,time,number:delivery.number},b.x,b.y,b.width,b.height,font,bold,brand,'ADMINISTRACION');}
    // Asset details keep their annexes; all stamps belong to the first page.
    const identifiers=delivery.assetIdentifiers?.length?delivery.assetIdentifiers:delivery.assetIdentifier?[delivery.assetIdentifier]:[];
    let annex:PDFPage|undefined;

@@ -1,0 +1,44 @@
+.ar-notifications {
+  margin-block-end: 1rem;
+  padding: .75rem 1rem;
+  border: 1px solid #386076;
+  border-radius: .875rem;
+  background: #112a3d;
+  color: #eff8ff;
+}
+.ar-notifications summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.ar-notifications summary strong {
+  margin-inline-start: .6rem;
+  padding: .2rem .5rem;
+  border-radius: .5rem;
+  background: #16465d;
+  color: #99e9fc;
+  font-size: .85em;
+}
+.ar-notifications p, .ar-notifications ul {
+  margin: .7rem 0 0;
+}
+.ar-notifications ul {
+  display: grid;
+  gap: .4rem;
+  padding: 0;
+  list-style: none;
+}
+.ar-notifications li button {
+  display: grid;
+  width: 100%;
+  gap: .15rem;
+  padding: .5rem .75rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+  border: 1px solid #386076;
+  border-radius: .5rem;
+  background: #0a2032;
+  color: inherit;
+}
+.ar-notifications li button small {
+  color: #aacee2;
+}

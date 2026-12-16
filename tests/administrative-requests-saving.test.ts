@@ -17,7 +17,7 @@ describe('solicitudes administrativas',()=>{
   it('conserva la bandeja central y excluye otros destinos',()=>{
     expect(belongsToAdministrativeRequests({...saved,isOwner:false})).toBe(true);
     expect(belongsToAdministrativeRequests({...saved,recipientDepartment:'Almacén'})).toBe(false);
-    expect(belongsToAdministrativeRequests({...saved,isOwner:false},'ADMINISTRATIVE')).toBe(false);
+    expect(belongsToAdministrativeRequests({...saved,isOwner:false},'ADMINISTRATIVE')).toBe(true);
   });
   it('acepta únicamente una confirmación con identificador persistido',async()=>{
     const fetch=vi.fn().mockResolvedValue(Response.json(saved));vi.stubGlobal('fetch',fetch);

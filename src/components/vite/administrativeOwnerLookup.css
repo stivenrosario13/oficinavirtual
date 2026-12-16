@@ -1,0 +1,137 @@
+.ar-owner-lookup {
+  --contract-text: #eff8ff;
+  --contract-muted: #b4cddb;
+  --contract-border: #30536c;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  margin-top: 16px;
+  color: var(--contract-text);
+}
+
+.ar-owner-lookup .ar-owner-query {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  padding: 16px;
+  border: 1px solid var(--contract-border);
+  border-radius: 14px;
+  background: #102a3e;
+}
+
+.ar-owner-lookup label {
+  display: grid;
+  gap: 7px;
+  color: var(--contract-muted);
+  font-size: .875rem;
+}
+
+.ar-owner-lookup input[type="search"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #48728a;
+  border-radius: 9px;
+  background: #091d30;
+  color: var(--contract-text);
+  font: inherit;
+  font-size: 1rem;
+}
+
+.ar-owner-lookup input::placeholder { color: #9fbace; }
+.ar-owner-lookup :is(input, button):focus-visible { outline: 2px solid #74dbf3; outline-offset: 3px; }
+.ar-owner-lookup button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid #497791;
+  border-radius: 9px;
+  background: #17374d;
+  color: var(--contract-text);
+  font: inherit;
+  font-weight: 650;
+}
+.ar-owner-lookup .ar-owner-query button { background: #75dbf3; border-color: #75dbf3; color: #092336; }
+.ar-owner-lookup button:disabled { opacity: .58; cursor: default; }
+.ar-owner-lookup .ar-owner-result-count { margin: 0; color: var(--contract-muted); }
+.ar-owner-results { display: grid; gap: 14px; min-width: 0; }
+.ar-owner-card {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  padding: clamp(14px, 2vw, 22px);
+  border: 1px solid var(--contract-border);
+  border-radius: 15px;
+  background: #0e2538;
+}
+.ar-owner-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 20px;
+}
+.ar-owner-card-header > div:first-child { min-width: 0; }
+.ar-owner-card-header :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
+.ar-owner-card-header h3 { margin: 4px 0; font-size: clamp(1.03rem, 2vw, 1.25rem); }
+.ar-owner-card .ar-owner-folio { color: #80d8e9; font-size: .8rem; font-weight: 700; }
+.ar-owner-card .ar-owner-meta { color: var(--contract-muted); font-size: .85rem; }
+.ar-owner-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ar-owner-status {
+  padding: 5px 10px;
+  border: 1px solid #39718a;
+  border-radius: 999px;
+  background: #173448;
+  color: #bbeafa;
+  font-size: .81rem;
+  font-weight: 750;
+}
+.ar-owner-status[data-tone="complete"] { border-color: #2c806a; background: #133a33; color: #a5f0d9; }
+.ar-owner-status[data-tone="exception"] { border-color: #917045; background: #423325; color: #ffe0aa; }
+.ar-owner-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ar-owner-steps li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 9px;
+  border: 1px solid var(--contract-border);
+  border-radius: 11px;
+  background: #0a1c2c;
+}
+.ar-owner-steps li[data-step="current"] { border-color: #68cce0; background: #14384b; }
+.ar-owner-step-number {
+  display: grid;
+  width: 27px;
+  height: 27px;
+  place-items: center;
+  border-radius: 50%;
+  background: #213e53;
+  color: #d7eaf5;
+  font-size: .79rem;
+  font-weight: 750;
+}
+[data-step="complete"] .ar-owner-step-number { background: #176d59; color: #f2fffb; }
+[data-step="current"] .ar-owner-step-number { background: #75dbf3; color: #0a2132; }
+.ar-owner-steps li :is(strong, small, time) { display: block; overflow-wrap: anywhere; }
+.ar-owner-steps li strong { font-size: .89rem; }
+.ar-owner-steps li :is(small, time) { font-size: .75rem; line-height: 1.35; }
+.ar-owner-steps li small { margin-top: 4px; color: var(--contract-muted); }
+.ar-owner-steps li time { margin-top: 5px; color: #9ed7e7; }
+
+@media (max-width: 1050px) {
+  .ar-owner-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 670px) {
+  .ar-owner-lookup .ar-owner-query, .ar-owner-steps { grid-template-columns: minmax(0, 1fr); }
+  .ar-owner-card-header { align-items: start; }
+  .ar-owner-actions { width: 100%; justify-content: space-between; }
+}

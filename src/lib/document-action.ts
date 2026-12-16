@@ -8,7 +8,7 @@ export async function submitDocumentAction<T>(id:number,action:string,body:objec
   if(!response.headers.get("content-type")?.toLowerCase().includes("json"))throw new Error(invalid);
   const payload=await response.json().catch(()=>{throw new Error(invalid)}) as {ok?:boolean;document?:T;error?:string;message?:string}|null;
   if(!payload||typeof payload!=="object")throw new Error(invalid);
-  if(!response.ok)throw new Error(payload.message||payload.error||"No se pudo completar la acción.");
+  if(!response.ok)throw Object.assign(new Error(payload.message||payload.error||"No se pudo completar la acción."),{status:response.status});
   if(payload.ok!==true)throw new Error(invalid);
   return payload.document;
 }

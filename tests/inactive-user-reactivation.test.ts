@@ -9,7 +9,7 @@ describe('reactivación de usuarios administrativos', () => {
       program.indexOf('MapDelete("/api/admin/users/{id:guid}"'),
     );
 
-    expect(updateEndpoint).toContain('db.AdminUsers(ct)');
+    expect(updateEndpoint).toContain('db.AdminUser(id, ct)');
     expect(updateEndpoint).not.toContain('db.Account(id, ct)');
   });
 });

@@ -23,6 +23,8 @@ import {
   type WorkshopStatus,
   workshopLabels,
   workshopCode,
+  workshopPendingWarehouse,
+  workshopWasReceivedInWarehouse,
 } from "./workshopWorkflow";
 import "./workshopProcess.css";
 const steps: WorkshopStatus[] = [
@@ -35,6 +37,17 @@ const steps: WorkshopStatus[] = [
   "INVENTORY",
   "DELIVERED",
 ];
+type WorkshopTab = WorkshopStatus | "IN_REVIEW" | "REVIEWED";
+const reviewLabel = "Equipos en revisión";
+const reviewedLabel = "Equipos revisados";
+const awaitingDispatch = (item: WorkshopCase) =>
+  item.status === "RECEIVED" && item.events.some(event => event.action === "MARK_CONDITION");
+const inReview = (item: WorkshopCase) =>
+  item.status === "RECEIVED" && !awaitingDispatch(item) && item.events.some(event => event.action === "START_REVIEW");
+function wasReviewed(item: WorkshopCase) {
+  return awaitingDispatch(item) || item.status === "DELIVERED" || item.status === "DISCHARGED" || item.status === "INVENTORY" ||
+    item.events.some(event => event.action === "WORK");
+}
 type MaintenanceTraceCase = {
   requiresInstallation?: boolean;
   ticketNumber?: number | null;
@@ -115,10 +128,11 @@ export const workshopRows = (payload: unknown) =>
   responseRows<WorkshopCase>(payload);
 export function WorkshopTimeline({ item }: { item: WorkshopCase }) {
   const events = item.events || [];
+  const direct = events.some(e => e.action === "DELIVER_AS_IS");
   const choice = events.some((e) => e.action === "PART") ? "PART_REPLACEMENT" : events.some((e) => e.action === "REPLACE")
     ? "REPLACEMENT"
     : "REPAIR";
-  const path: WorkshopStatus[] = ["SENT", "RECEIVED", choice, item.status === "DISCHARGED" ? "DISCHARGED" : item.status === "INVENTORY" ? "INVENTORY" : "DELIVERED"];
+  const path: WorkshopStatus[] = direct ? ["SENT", "RECEIVED", "DELIVERED"] : ["SENT", "RECEIVED", choice, item.status === "DISCHARGED" ? "DISCHARGED" : item.status === "INVENTORY" ? "INVENTORY" : "DELIVERED"];
   return (
     <section className="wt-timeline">
       <header>
@@ -130,7 +144,7 @@ export function WorkshopTimeline({ item }: { item: WorkshopCase }) {
         </p>
       </header>
       <strong className={"wt-status " + item.status}>
-        {item.pendingWarehouse ? "Almacén · pendiente de recibir" : item.events.some(e=>e.action==='WAREHOUSE_RECEIVE') ? "Recibido en Almacén" : workshopLabels[item.status] || "Pendiente de recibir"}
+        {workshopWasReceivedInWarehouse(item) ? "Recibido en Almacén" : workshopPendingWarehouse(item) ? "Almacén · pendiente de recibir" : awaitingDispatch(item) ? "En condiciones · pendiente de envío" : inReview(item) ? reviewLabel : workshopLabels[item.status] || "Pendiente de recibir"}
       </strong>
       <ol className="wt-steps">
         {path.map((status, i) => {
@@ -141,7 +155,7 @@ export function WorkshopTimeline({ item }: { item: WorkshopCase }) {
               {complete ? <CheckCircle2 /> : <Clock3 />}
               <span>
                 {
-                  [
+                  direct ? ["Registrado", "Recibido en Taller", "Enviado a Almacén"][i] : [
                     "Enviado",
                     "Recibido",
                     events.some(
@@ -169,7 +183,7 @@ export function WorkshopTimeline({ item }: { item: WorkshopCase }) {
           Recibió en Taller<strong>{item.receivedByName || "Pendiente"}</strong>
         </span>
         <span>
-          Destino del reparado<strong>Almacén</strong>
+          Destino del equipo<strong>Almacén</strong>
         </span>
         {item.replacementSerial && (
           <span>
@@ -195,7 +209,7 @@ export function WorkshopTimeline({ item }: { item: WorkshopCase }) {
             <span className="wt-event-dot" />
             <div>
               <strong>
-                {e.action === "WAREHOUSE_RECEIVE" ? "Recibido en Almacén e ingresado a inventario" : e.action === "WORK"
+                {e.action === "START_REVIEW" ? "Revisión iniciada en Taller" : e.action === "MARK_CONDITION" ? "Equipo revisado y en condiciones" : e.action === "WAREHOUSE_RECEIVE" ? "Recibido en Almacén" : e.action === "DELIVER_AS_IS" ? "Equipo operativo enviado a Almacén" : e.action === "WORK"
                   ? "Trabajo registrado"
                   : e.action === "DELIVER"
                     ? "Enviado a Almacén"
@@ -615,7 +629,7 @@ export default function WorkshopBoard({
   onDocument: (id: string) => void;
 }) {
   const [items, setItems] = useState<WorkshopCase[]>([]),
-    [tab, setTab] = useState<WorkshopStatus>("SENT"),
+    [tab, setTab] = useState<WorkshopTab>("SENT"),
     [query, setQuery] = useState(""),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -697,9 +711,16 @@ export default function WorkshopBoard({
   const scoped = items.filter(
     (i) => !department || i.department === department,
   );
+  const stages: WorkshopTab[] = steps.flatMap(status =>
+    managed && status === "RECEIVED" ? [status, "IN_REVIEW", "REVIEWED"] as const : [status]);
+  const stageLabel = (stage: WorkshopTab) =>
+    stage === "IN_REVIEW" ? reviewLabel : stage === "REVIEWED" ? reviewedLabel : workshopLabels[stage];
+  const matchesStage = (item: WorkshopCase, stage: WorkshopTab) =>
+    stage === "IN_REVIEW" ? inReview(item) : stage === "REVIEWED" ? wasReviewed(item)
+      : item.status === stage && !(managed && stage === "RECEIVED" && (inReview(item) || awaitingDispatch(item)));
   const visible = scoped.filter(
     (i) =>
-      i.status === tab &&
+      matchesStage(i, tab) &&
       (!query ||
         [
           i.equipmentType,
@@ -707,6 +728,8 @@ export default function WorkshopBoard({
           i.documentNumber,
           i.returnName,
           i.replacementSerial,
+          i.agencyCode,
+          i.agencyName,
         ]
           .map((value) => value || "")
           .join(" ")
@@ -747,12 +770,15 @@ export default function WorkshopBoard({
             ? "REPAIR"
             : action === "REPLACE"
               ? "REPLACEMENT"
-              : action === "DELIVER"
+              : action === "DELIVER" || action === "DELIVER_AS_IS"
                 ? "DELIVERED"
                 : item.status;
-      setTab(next);
+      setTab(action === "START_REVIEW" ? "IN_REVIEW" : action === "MARK_CONDITION" || (managed && action === "DELIVER_AS_IS") ? "REVIEWED" : next);
       setNotice(
-        action === "DELIVER"
+        action === "START_REVIEW" ? "Revisión registrada en Taller." :
+          action === "MARK_CONDITION" ? "Equipo en condiciones. Disponible para enviar a Almacén." :
+          action === "DELIVER_AS_IS" ? "Equipo operativo enviado. Pendiente de recepción en Almacén."
+          : action === "DELIVER"
           ? "Equipo reparado enviado a Almacén."
           : action === "WORK"
             ? "Trabajo agregado a la bitácora."
@@ -808,7 +834,7 @@ export default function WorkshopBoard({
           <h2>{departmentLabels[department] || "Órdenes de Taller"}</h2>
           <p>
             Recibe equipos retirados de agencias, registra la reparación y envía
-            los reparados a Almacén.
+            los equipos operativos o reparados a Almacén.
           </p>
         </div>
         <div>
@@ -823,7 +849,7 @@ export default function WorkshopBoard({
         </div>
       </header>
       <nav className="wt-tabs" aria-label="Etapas de Taller">
-        {steps.filter(s=>s!=="REPLACEMENT"||scoped.some(i=>i.status==="REPLACEMENT")).map((s) => (
+        {stages.filter(s=>s!=="REPLACEMENT"||scoped.some(i=>i.status==="REPLACEMENT")).map((s) => (
           <button
             key={s}
             aria-pressed={tab === s}
@@ -833,18 +859,18 @@ export default function WorkshopBoard({
               setDetail(null);
             }}
           >
-            {workshopLabels[s]}
-            <b>{scoped.filter((i) => i.status === s).length}</b>
+            {stageLabel(s)}
+            <b>{scoped.filter((i) => matchesStage(i,s)).length}</b>
           </button>
         ))}
       </nav>
       <div className="wt-toolbar">
-        <strong>{workshopLabels[tab]}</strong>
+        <strong>{stageLabel(tab)}</strong>
         <label>
           <Search />
           <input
             aria-label="Buscar equipo de Taller"
-            placeholder="Equipo, serial, formulario o remitente"
+            placeholder="Equipo, serial, agencia, formulario o remitente"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -870,6 +896,7 @@ export default function WorkshopBoard({
                 <th>Equipo / formulario</th>
                 <th>Serial</th>
                 <th>Origen / destino final</th>
+                {tab === "REVIEWED" && <th>Estado actual</th>}
                 <th>Acciones</th>
               </tr>
             </thead>
@@ -898,6 +925,8 @@ export default function WorkshopBoard({
                         : "Enviado: " + formatDocumentTime(item.sentAt)}
                     </small>
                   </td>
+                  {tab === "REVIEWED" && <td><strong>{workshopWasReceivedInWarehouse(item) ? "Recibido en Almacén" :
+                    workshopPendingWarehouse(item) ? "Pendiente de recibir en Almacén" : awaitingDispatch(item) ? "En condiciones · pendiente de envío" : workshopLabels[item.status]}</strong></td>}
                   <td>
                     <div className="wt-row-actions">
                       {item.canOperate && (
@@ -911,8 +940,16 @@ export default function WorkshopBoard({
                               Recibir
                             </button>
                           )}
-                          {tab === "RECEIVED" && (
+                          {managed && tab === "RECEIVED" &&
+                            <button disabled={!!busy} onClick={() => void act(item, "START_REVIEW")}><Search />Iniciar revisión</button>}
+                          {tab === "REVIEWED" && awaitingDispatch(item) && item.canDeliverAsIs &&
+                            <button disabled={!!busy} onClick={() => {
+                              if (window.confirm(`¿Enviar a Almacén el equipo ${item.equipmentType} · ${item.serialNumber}?`)) void act(item, "DELIVER_AS_IS");
+                            }}><PackageCheck />Enviar a Almacén</button>}
+                          {(tab === "RECEIVED" || tab === "IN_REVIEW") && (
                             <>
+                              {tab === "IN_REVIEW" && item.canDeliverAsIs &&
+                                <button disabled={!!busy} onClick={() => void act(item, "MARK_CONDITION")}><CheckCircle2 />Marcar en condiciones</button>}
                               <button
                                 disabled={!!busy}
                                 onClick={() => void act(item, "REPAIR")}
@@ -923,8 +960,8 @@ export default function WorkshopBoard({
 
                             </>
                           )}
-                          {(tab === "RECEIVED" || tab === "REPAIR") && <button disabled={!!busy} onClick={() => void act(item, "PART")}><Wrench />Enviar a reemplazo de pieza</button>}
-                          {["RECEIVED","REPAIR","REPLACEMENT","PART_REPLACEMENT"].includes(tab) && <button disabled={!!busy} onClick={() => {
+                          {(tab === "RECEIVED" || tab === "IN_REVIEW" || tab === "REPAIR") && <button disabled={!!busy} onClick={() => void act(item, "PART")}><Wrench />Enviar a reemplazo de pieza</button>}
+                          {["RECEIVED","IN_REVIEW","REPAIR","REPLACEMENT","PART_REPLACEMENT"].includes(tab) && <button disabled={!!busy} onClick={() => {
                             const reason = window.prompt("Marcar equipo sin reparación. Indica el diagnóstico y motivo (mínimo 5 caracteres). Esta acción conserva el historial y no envía el equipo a Almacén.");
                             if (reason === null) return;
                             if (reason.trim().length < 5) { setError("Indica el motivo de descarga (mínimo 5 caracteres)."); return; }
@@ -1007,9 +1044,10 @@ export default function WorkshopBoard({
               <h3>
                 {query
                   ? "No hay equipos con esa búsqueda"
-                  : "No hay equipos en esta etapa"}
+                  : tab === "REVIEWED" ? "Aún no hay equipos revisados" : "No hay equipos en esta etapa"}
               </h3>
-              <p>Los equipos aparecerán aquí al completar el paso anterior.</p>
+              <p>{tab === "REVIEWED" ? "Aquí se muestran los equipos con una revisión registrada y su destino." :
+                "Los equipos aparecerán aquí al completar el paso anterior."}</p>
             </div>
           )}
         </div>

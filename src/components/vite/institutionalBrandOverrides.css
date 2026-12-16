@@ -132,3 +132,50 @@
 .id-document-workspace .id-pdf-paper canvas{border:1px solid #d3dee6;background:#fff;box-shadow:0 16px 42px #0008}
 @media(max-width:760px){.id-document-viewer-header{align-items:stretch;flex-direction:column}.id-document-zoom{align-self:stretch;justify-content:center}.id-document-zoom label{flex:1;justify-content:center}.id-document-zoom input{min-width:70px;width:100%}.id-document-zoom .fit{font-size:0}.id-document-zoom .fit svg{margin:0}.id-document-workspace .id-pdf-scroll{min-height:430px}.mc-hub .native-doc-detail-toolbar>div{min-width:100%;order:-1}}
 @media(max-width:480px){.id-document-viewer-header{padding:12px}.id-document-viewer-header span{line-height:1.45}.id-document-zoom{gap:4px;padding:5px}.id-document-zoom button{min-width:32px;height:33px;padding:0 7px}.id-document-zoom label>span{display:none}.id-document-zoom output{min-width:39px}.id-document-workspace .id-pdf-scroll{padding:7px}.id-document-workspace .id-pdf-stage{padding:0 7px}}
+
+/* Prestaciones: el panel forma parte del portal oscuro, incluso cuando se abre
+   desde una bandeja que no está envuelta por .mc-hub. */
+.native-doc-detail .id-decision.labor-benefits-progress{
+  padding:22px;
+  border:1px solid #355b74;
+  border-radius:16px;
+  background:linear-gradient(145deg,#102a40,#0b1f32);
+  color:#e4f3fa;
+  box-shadow:0 18px 42px #02091366;
+}
+.native-doc-detail .labor-benefits-progress>small{color:#72dcef;font-weight:800;letter-spacing:.08em}
+.native-doc-detail .labor-benefits-progress h3,.native-doc-detail .labor-benefits-progress h4,.native-doc-detail .labor-benefits-progress strong{color:#f2fbff}
+.native-doc-detail .labor-benefits-progress p,.native-doc-detail .labor-benefits-progress label{color:#aac4d4}
+.native-doc-detail .labor-benefits-progress>button,.native-doc-detail .labor-benefits-progress .labor-benefits-form-actions button{
+  min-height:40px;
+  padding:9px 14px;
+  border:1px solid #42647b;
+  border-radius:9px;
+  background:#17364d;
+  color:#e3f4fb;
+  font:inherit;
+  font-weight:750;
+}
+.native-doc-detail .labor-benefits-progress>button.primary,.native-doc-detail .labor-benefits-progress .labor-benefits-form-actions button.primary{
+  border-color:#48c7df;
+  background:#0d7895;
+  color:#fff;
+}
+.native-doc-detail .labor-benefits-action-form{margin-top:18px;padding-top:18px;border-top:1px solid #35556d}
+.native-doc-detail .labor-benefits-action-form h4{margin:0 0 14px}
+.native-doc-detail .labor-benefits-action-form label{display:grid;gap:8px;font-size:13px;font-weight:700}
+.native-doc-detail .labor-benefits-action-form textarea{
+  box-sizing:border-box;
+  width:100%;
+  min-height:100px;
+  padding:12px;
+  border-color:#42667f!important;
+  background:#091d2e!important;
+  color:#e7f6fc!important;
+  font:inherit;
+  resize:vertical;
+}
+.native-doc-detail .labor-benefits-form-actions{display:flex;gap:9px;margin-top:10px}
+.native-doc-detail .labor-benefits-progress details{margin-top:4px;color:#aac4d4}
+.native-doc-detail .labor-benefits-progress summary{color:#bfe8f5;cursor:pointer}
+@media(max-width:620px){.native-doc-detail .id-decision.labor-benefits-progress{padding:16px}.native-doc-detail .labor-benefits-form-actions{align-items:stretch;flex-direction:column}.native-doc-detail .labor-benefits-form-actions button{width:100%}}

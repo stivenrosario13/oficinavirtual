@@ -2,7 +2,12 @@ internal static class AdministrativeFormEditing
 {
 	public static bool CanEdit(InstitutionalFile document, DocumentActor actor)
 	{
-		bool flag = document.Accessible(actor) && !document.Trashed && document.Area == "communications" && document.RecipientDepartment == "Administración" && (object)document.AdministrativeRequest != null && (document.AdministrativeRequest.AssetType != "INTERNET" || actor.Role == "Administrator" || (actor.Role == "Technology" && actor.Team == "TECHNICAL_FAILURE"));
+		if (document.AdministrativeRequest?.FormType == "INCIDENT_REPORT" &&
+			document.AdministrativeRequest.FormData is { } incidentData && IncidentDecisionWorkflow.HasDecisionData(incidentData)) return false;
+		if (LaborBenefitsWorkflow.Applies(document)) return !document.Trashed && document.Accessible(actor)
+			&& InstitutionalFile.SameUser(document.OwnerUserName, actor.Id)
+			&& LaborBenefitsWorkflow.State(document) is "pending" or "correction_requested";
+		bool flag = document.AccessibleForChanges(actor) && !document.Trashed && document.Area == "communications" && document.RecipientDepartment == "Administración" && (object)document.AdministrativeRequest != null && (document.AdministrativeRequest.AssetType != "INTERNET" || actor.Role == "Administrator" || (actor.Role == "Technology" && actor.Team == "TECHNICAL_FAILURE"));
 		bool flag2 = flag;
 		if (flag2)
 		{

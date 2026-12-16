@@ -17,6 +17,7 @@ sealed class StorageServiceException(string code, string message, int status = 5
 
 interface IStorageUploadQueue
 {
+    bool ProviderBlocked => false;
     Task<StorageReference> Enqueue(byte[] bytes, string mime, string kind, CancellationToken ct);
     Task<byte[]> Read(StorageReference reference, CancellationToken ct);
     Task<StorageReference?> Resolve(StorageReference reference, CancellationToken ct);
@@ -40,10 +41,13 @@ static class StorageFiles
     internal static StorageService? Service { get; private set; }
     internal static IStorageUploadQueue? Queue { get; set; }
     public static bool Enabled { get; private set; }
+    public static bool DatabaseFallbackEnabled { get; private set; }
+    public static event Action? DatabaseFallbackStored;
     public static void Configure(IConfiguration config, StorageService? service = null)
     {
         Queue = null;
         Enabled = !string.Equals(config["STORAGE_ENABLED"], "false", StringComparison.OrdinalIgnoreCase);
+        DatabaseFallbackEnabled = !string.Equals(config["STORAGE_DATABASE_FALLBACK"], "false", StringComparison.OrdinalIgnoreCase);
         var key = config["STORAGE_KEY"];
         Service = service ?? (string.IsNullOrWhiteSpace(key) ? null : new StorageService(key));
     }
@@ -62,6 +66,11 @@ static class StorageFiles
     public static bool IsReference(byte[] bytes) => bytes.AsSpan().StartsWith(Encoding.UTF8.GetBytes(Prefix));
     public static byte[] Encode(StorageReference reference) => Encoding.UTF8.GetBytes(Prefix + JsonSerializer.Serialize(reference));
     public static StorageReference Decode(byte[] bytes) => JsonSerializer.Deserialize<StorageReference>(Encoding.UTF8.GetString(bytes)[Prefix.Length..]) ?? throw new StorageServiceException("STORAGE_REFERENCE", "Referencia de archivo inválida.");
+    static byte[] StoreInDatabase(byte[] bytes)
+    {
+        DatabaseFallbackStored?.Invoke();
+        return bytes;
+    }
     public static async Task<byte[]> Store(byte[] bytes, string kind, CancellationToken ct)
     {
         if (IsReference(bytes)) return bytes;
@@ -76,11 +85,27 @@ static class StorageFiles
         }
         if(!Enabled)throw new StorageServiceException("STORAGE_DISABLED","El almacenamiento está desactivado. Actívalo para guardar imágenes y PDF; no se guardaron sus bytes en SQL.");
         // Diagnostics must still exercise the provider, never succeed on staging alone.
-        return Encode(Queue is not null && kind != "integration-verification"
-            ? await Queue.Enqueue(bytes, mime, kind, ct)
-            : await Required().Upload(bytes, mime, kind, ct,deferRetries:kind=="integration-verification"));
+        if(kind != "integration-verification" && DatabaseFallbackEnabled &&
+            (Service is null || Queue is { ProviderBlocked: true }))
+            return StoreInDatabase(bytes);
+        try
+        {
+            return Encode(Queue is not null && kind != "integration-verification"
+                ? await Queue.Enqueue(bytes, mime, kind, ct)
+                : await Required().Upload(bytes, mime, kind, ct,deferRetries:kind=="integration-verification"));
+        }
+        catch(StorageServiceException error) when(kind != "integration-verification" && DatabaseFallbackEnabled && error.Status==503 && error.Code is not ("STORAGE_QUEUE_FULL" or "STORAGE_QUEUE_BUSY"))
+        {
+            return StoreInDatabase(bytes);
+        }
     }
     public static bool IsQueued(StorageReference reference) => reference.Id.StartsWith("queue:", StringComparison.Ordinal);
+    public static bool CanReadWithoutUnavailableProvider(byte[] bytes)
+    {
+        if (!IsReference(bytes)) return true;
+        var reference = Decode(bytes);
+        return IsQueued(reference) || Service is not null && !(Queue?.ProviderBlocked ?? false);
+    }
     public static async Task<byte[]> Read(byte[] bytes, CancellationToken ct)
     {
         if (!IsReference(bytes)) return bytes;
@@ -106,7 +131,10 @@ static class StorageFiles
                 throw new StorageServiceException("STORAGE_FORMAT","El archivo incrustado debe ser una imagen compatible o un PDF válido.",422);
             return value;
         }
-        return Encoding.UTF8.GetString(await Store(bytes, "embedded-image", ct));
+        var stored=await Store(bytes, "embedded-image", ct);
+        // SQL text columns keep the original data URL during provider outages.
+        // A binary value cannot be converted safely to UTF-8 text.
+        return IsReference(stored)?Encoding.UTF8.GetString(stored):value;
     }
     public static async Task<string?> ReadDataUrl(string? value, CancellationToken ct)
     {
@@ -216,7 +244,7 @@ sealed class StorageService
         var explanation=lastCode=="storage_quota_exceeded"?"El proveedor bloqueó la carga por su cuota de espacio total. "+(string.IsNullOrWhiteSpace(lastMessage)?"Debe habilitar capacidad para esta aplicación.":"Respuesta del proveedor: "+lastMessage+".")+" Reducir la velocidad no cambia esa cuota.":"El servicio de archivos no está disponible. Conserva el archivo y vuelve a intentarlo.";
         throw new StorageServiceException(lastCode??"STORAGE_UNAVAILABLE", explanation+$" Código: {lastCode??"network_error"}; solicitud: {lastRequestId??"sin id"}.") { Retryable = true, RetryAfter = lastWait };
     }
-    public Task<JsonObject> WhoAmI(CancellationToken ct) => Send(() => new(HttpMethod.Get, "v1/whoami"), ct);
+    public Task<JsonObject> WhoAmI(CancellationToken ct, bool deferRetries=false) => Send(() => new(HttpMethod.Get, "v1/whoami"), ct, deferRetries);
     public Task<JsonObject> Usage(CancellationToken ct) => Send(() => new(HttpMethod.Get, "v1/usage"), ct, true);
     public async Task<StorageReference> Upload(byte[] bytes, string mime, string kind, CancellationToken ct, string? existingId = null, Func<string,Task>? accepted = null, bool deferRetries = false)
     {

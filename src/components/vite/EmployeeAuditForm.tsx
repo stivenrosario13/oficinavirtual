@@ -24,6 +24,7 @@ import {locatePhoto,photoDistance,photoLocationMatches,PRIMARY_AUDIT_PHOTO_MATCH
 export {locatePhoto,type PhotoGeo} from '@/lib/audit-photo-gps';
 import { optimizeCameraPhoto } from "@/lib/camera-photo";
 import { readJsonWithTimeout, fetchJsonWithTimeout } from "@/lib/read-json-timeout";
+import { fieldAuditScope, fieldAuditStorage, syncFieldAudits } from "@/lib/field-audit-offline";
 
 type Agency = {
   id: string;
@@ -33,6 +34,10 @@ type Agency = {
   expectedLongitude?: number | null;
   auditCount?: number;
   lastAuditedAt?: string | null;
+  direccion?: string | null;
+  sector?: string | null;
+  municipio?: string | null;
+  provincia?: string | null;
 };
 
 type Geo = {
@@ -44,7 +49,7 @@ type Geo = {
 };
 
 
-type PhotoItem = { file: File | null; geo: PhotoGeo | null; preview: string };
+type PhotoItem = { file: File | null; geo: PhotoGeo | null; preview: string; capturedAt?: string };
 type Answers = { painted: string; razaSticker: string; realSticker: string; lotekaRemoved: string; damageFound: string; printerMaintained: string; inverterPresent: string; batteryPresent: string; cashBoxType: string };
 const damageOptions = [
   { value: "WIRING", label: "Fallas de cableado", priority: "Alta" },
@@ -112,12 +117,15 @@ function haversine(lat1: number, lon1: number, lat2: number, lon2: number) {
   return radius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export default function EmployeeAuditForm({ agency, group, onBack, onComplete }: {
+export default function EmployeeAuditForm({ agency, group, onBack, onComplete, offlineOwnerId, noGps = false }: {
   agency: Agency;
   group: string;
   onBack: () => void;
   onComplete: (result: Result) => void;
+  offlineOwnerId?: string;
+  noGps?: boolean;
 }) {
+  const draftKey = `draft:${offlineOwnerId}:${agency.id}`;
   const pendingSubmission = useRef<{ profileId: string; uploadToken: string } | null>(null);
   const captureInFlight = useRef(false);
   const active = useRef(true);
@@ -139,9 +147,13 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
   const [locating, setLocating] = useState("");
   const [geocoding, setGeocoding] = useState(false);
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("Toma las fotografías con GPS. La dirección se completará al continuar a los datos del empleado.");
+  const [status, setStatus] = useState(noGps ? "Las fotos se preparan en este dispositivo." : "Toma las fotografías con GPS. La dirección se completará al continuar a los datos del empleado.");
+  const [queued, setQueued] = useState(false);
+  const [draftReady, setDraftReady] = useState(!offlineOwnerId);
+  const submissionId = useRef<string | undefined>(undefined);
   const [observation, setObservation] = useState("");
-  const [form, setForm] = useState({ employeeName: "", employeeCode: "", direccion: "", sector: "", municipio: "", provincia: "", website: "" });
+  const [form, setForm] = useState({ employeeName: "", employeeCode: "", direccion: agency.direccion || "",
+    sector: agency.sector || "", municipio: agency.municipio || "", provincia: agency.provincia || "", website: "" });
   const [answers, setAnswers] = useState<Answers>({ painted: "", razaSticker: "", realSticker: "", lotekaRemoved: "", damageFound: "", printerMaintained: "", inverterPresent: "", batteryPresent: "", cashBoxType: "" });
   const [damageTypes, setDamageTypes] = useState<string[]>([]);
   useEffect(() => { if (answers.damageFound !== "yes" && damageTypes.length) setDamageTypes([]); }, [answers.damageFound, damageTypes.length]);
@@ -152,16 +164,59 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
     inversor: { file: null, geo: null, preview: "" },
     bateria: { file: null, geo: null, preview: "" },
   });
+  useEffect(() => {
+    if (!offlineOwnerId) return;
+    let mounted = true;
+    void (async () => {
+      try {
+        const stored = await fieldAuditStorage().get<{
+          tab: typeof tab; form: typeof form; answers: Answers; damageTypes: string[]; observation: string;
+          photos: Record<string, { file: File; capturedAt?: string; geo?: PhotoGeo | null }>;
+        }>(draftKey);
+        if (!mounted || !stored) return;
+        setItems(current => {
+          const restored = { ...current };
+          for (const [key, photo] of Object.entries(stored.photos)) {
+            if (!(key in restored)) continue;
+            const preview = /^image\/(jpeg|png|webp)$/i.test(photo.file.type) ? URL.createObjectURL(photo.file) : "";
+            if (preview) previews.current.add(preview);
+            restored[key] = { ...photo, geo: photo.geo ?? null, preview };
+          }
+          return restored;
+        });
+        setForm(stored.form);
+        setAnswers(stored.answers);
+        setDamageTypes(stored.damageTypes);
+        setObservation(stored.observation);
+        setTab(stored.tab);
+        setStatus("Se recuperó la auditoría guardada en el dispositivo.");
+      } catch (reason) {
+        if (mounted) setError((reason as Error).message);
+      } finally { if (mounted) setDraftReady(true); }
+    })();
+    return () => { mounted = false; };
+  }, [draftKey, offlineOwnerId]);
 
-  const readyPhotos = evidence.filter((item) => items[item.key].file && items[item.key].geo).length;
+  useEffect(() => {
+    if (!offlineOwnerId || !draftReady || queued || busy) return;
+    const photos = Object.fromEntries(Object.entries(items).filter(([,item]) => item.file)
+      .map(([key,item]) => [key,{file:item.file,capturedAt:item.capturedAt,geo:item.geo}]));
+    if (!Object.keys(photos).length && !form.employeeName && !Object.values(answers).some(Boolean)) return;
+    void (async () => {
+      try { await fieldAuditStorage().put(draftKey, {tab,form,answers,damageTypes,observation,photos}); }
+      catch { if (active.current) setError("El dispositivo no pudo guardar el borrador. Revisa el espacio disponible."); }
+    })();
+  }, [offlineOwnerId,draftReady,queued,busy,draftKey,tab,form,answers,damageTypes,observation,items]);
+
+  const readyPhotos = evidence.filter((item) => items[item.key].file && (noGps || items[item.key].geo)).length;
   const photoReadings = evidence.flatMap((meta) => items[meta.key].geo ? [{ meta, geo: items[meta.key].geo! }] : []);
   const bestReading = photoReadings.reduce<(typeof photoReadings)[number] | null>((best, current) => !best || current.geo.accuracy < best.geo.accuracy ? current : best, null);
   const bestGeo = bestReading?.geo ?? null;
   const locationSpreadMeters = bestGeo ? Math.max(0, ...photoReadings.map((reading) => haversine(bestGeo.latitude, bestGeo.longitude, reading.geo.latitude, reading.geo.longitude))) : 0;
-  const locationVerified = readyPhotos === 3 && !!bestGeo && photoReadings.every(reading=>photoLocationMatches(bestGeo,reading.geo,PRIMARY_AUDIT_PHOTO_MATCH_RADIUS_METERS));
+  const locationVerified = readyPhotos === 3 && (noGps || !!bestGeo && photoReadings.every(reading=>photoLocationMatches(bestGeo,reading.geo,PRIMARY_AUDIT_PHOTO_MATCH_RADIUS_METERS)));
   const approximateLocation = Object.values(items).some(item=>item.geo&&item.geo.accuracy>MAX_GPS_ACCURACY_METERS);
   const answerCount = Object.values(answers).filter(Boolean).length;
-  const equipmentEvidenceReady = equipmentQuestions.every((question) => answers[question.key] !== "yes" || Boolean(items[question.photoKey].file && items[question.photoKey].geo && bestGeo && photoLocationMatches(bestGeo,items[question.photoKey].geo!)));
+  const equipmentEvidenceReady = equipmentQuestions.every((question) => answers[question.key] !== "yes" || Boolean(items[question.photoKey].file && (noGps || items[question.photoKey].geo && bestGeo && photoLocationMatches(bestGeo,items[question.photoKey].geo!))));
   const damageClassificationReady = answers.damageFound !== "yes" || damageTypes.length > 0;
   const verificationReady = answerCount === 9 && equipmentEvidenceReady && damageClassificationReady;
   const addressOk = Boolean(form.direccion.trim() && form.sector.trim() && form.municipio.trim() && form.provincia.trim());
@@ -244,6 +299,10 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
   async function refreshAddress(geo = bestGeo) {
     if (!geo) return false;
     setError("");
+    if (!navigator.onLine) {
+      setStatus("Ubicación guardada. Completa la dirección disponible sin conexión.");
+      return false;
+    }
     setStatus("Convirtiendo la mejor coordenada GPS en dirección, sector, municipio y provincia...");
     try {
       await reverseGeocode(geo);
@@ -257,9 +316,9 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
   }
 
   async function openEmployeeData() {
-    if (!locationVerified || !bestGeo) return;
+    if (!locationVerified) return;
     setTab("employee");
-    if (!addressOk) await refreshAddress(bestGeo);
+    if (!noGps && bestGeo && !addressOk) await refreshAddress(bestGeo);
   }
 
   function setEquipmentAnswer(key: "inverterPresent" | "batteryPresent", photoKey: "inversor" | "bateria", value: "yes" | "no" | "not_applicable") {
@@ -276,7 +335,7 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
     captureInFlight.current = true;
     setError("");
     setLocating(key);
-    setStatus("Preparando la fotografía de la cámara y capturando su ubicación...");
+    setStatus(noGps ? "Preparando fotografía…" : "Preparando la fotografía de la cámara y capturando su ubicación...");
     try {
       let prepared: { file: File; optimized: boolean };
       try {
@@ -286,8 +345,11 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
         // decodifican en canvas. El servidor valida esos formatos de forma
         // nativa, así que se conserva la evidencia original cuando cabe en el
         // límite de carga.
-        if (/^image\/(heic|heif|heic-sequence|heif-sequence)$/i.test(file.type) && file.size <= 20 * 1024 * 1024) {
-          prepared = { file, optimized: false };
+        const extension = /\.(jpe?g|png|webp|heic|heif)$/i.exec(file.name)?.[1].toLowerCase();
+        const mime = file.type || (extension ? `image/${extension === 'jpg' ? 'jpeg' : extension}` : '');
+        const fallbackType = noGps ? /^image\/(jpe?g|png|webp|heic|heif|heic-sequence|heif-sequence)$/i : /^image\/(heic|heif|heic-sequence|heif-sequence)$/i;
+        if (fallbackType.test(mime) && file.size > 0 && file.size <= 20 * 1024 * 1024) {
+          prepared = { file: file.type ? file : new File([file], file.name, {type:mime,lastModified:file.lastModified}), optimized: false };
         } else {
           throw preparationError;
         }
@@ -297,8 +359,12 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
       if (preview) previews.current.add(preview);
       setItems((current) => {
         releasePreview(current[key].preview);
-        return { ...current, [key]: { file: prepared.file, geo: null, preview } };
+        return { ...current, [key]: { file: prepared.file, geo: null, preview, capturedAt: new Date().toISOString() } };
       });
+      if (noGps) {
+        setStatus("Foto lista para sincronizar.");
+        return;
+      }
       setStatus("Foto preparada. Verificando la ubicación GPS...");
       const geo = await locatePhoto(bestGeo);
       if (!active.current) return;
@@ -329,7 +395,7 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
       }
     } catch (captureError) {
       setError((captureError as Error).message);
-      setStatus("La fotografía permanece en pantalla. Revisa el permiso de ubicación y pulsa Reintentar GPS.");
+      setStatus(noGps ? "Selecciona otra foto para continuar." : "La fotografía permanece en pantalla. Revisa el permiso de ubicación y pulsa Reintentar GPS.");
     } finally {
       captureInFlight.current = false;
       setLocating("");
@@ -360,7 +426,32 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
   }
 
   async function submit() {
-    if (!bestGeo || !locationVerified || !employeeOk || !verificationReady) return;
+    if (!locationVerified || !employeeOk || !verificationReady || busy || queued) return;
+    if (offlineOwnerId) {
+      setBusy(true);
+      setError("");
+      try {
+        if (!("serviceWorker" in navigator)) throw new Error("Este navegador no permite sincronizar automáticamente las evidencias.");
+        const registration = await navigator.serviceWorker.getRegistration(fieldAuditScope);
+        if (!registration) throw new Error("Abre Auditoría de campo con conexión una vez para preparar el modo sin señal.");
+        const keys = [...evidence.map(photo => photo.key), ...equipmentQuestions.filter(question => answers[question.key] === "yes").map(question => question.photoKey)];
+        const photos = keys.map(key => {
+          const { file, geo, capturedAt } = items[key];
+          return { key, file: file!, geo: geo ?? undefined, capturedAt: geo?.capturedAt ?? capturedAt ?? new Date().toISOString() };
+        });
+        const geolocation = !noGps && bestGeo ? { ...bestGeo, accuracyMeters: bestGeo.accuracy, source: GEO_SOURCE_BROWSER } : undefined;
+        submissionId.current ??= crypto.randomUUID();
+        await fieldAuditStorage().enqueue({ id: submissionId.current, owner: offlineOwnerId, agency: agency.terminal, photos,
+          payload: {agencyId:agency.id,...form,tipoEstablecimiento:"Banca de lotería",geolocation,answers:{...answers,damageTypes},observations:observation.trim()} }, draftKey);
+        setQueued(true);
+        void syncFieldAudits().catch(() => undefined);
+        window.dispatchEvent(new Event('field-audit-queue-changed'));
+      } catch (reason) {
+        setError((reason as Error).message || "No se pudo guardar en el dispositivo. Las fotos siguen en el formulario.");
+      } finally { setBusy(false); }
+      return;
+    }
+    if (!bestGeo) return;
     setBusy(true);
     setError("");
     setStatus("Creando auditoría y preparando las evidencias...");
@@ -405,6 +496,12 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
     }
   }
 
+  if (!draftReady) return <p role="status">Recuperando las evidencias guardadas…</p>;
+  if (queued) return <section className="atlas-form"><header className="atlas-form-head">
+    <div><h2>Auditoría guardada en este dispositivo</h2><p>Se sincronizará automáticamente al recuperar la conexión. Puedes revisar su estado en Auditoría de campo.</p></div>
+    <button type="button" className="atlas-back" onClick={onBack}><ChevronLeft /> Volver a agencias</button>
+  </header></section>;
+
   return (
     <section className="atlas-form">
       <header className="atlas-form-head">
@@ -426,19 +523,22 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
       </header>
 
       <nav className="atlas-tabs" aria-label="Etapas del levantamiento">
-        <button className={tab === "photos" ? "active" : ""} onClick={() => setTab("photos")}><em>01</em><Camera /><span><strong>Fotografías y ubicación</strong><small>{locationVerified ? "3 fotos con ubicación" : `${readyPhotos}/3 georreferenciadas`}</small></span>{locationVerified && <Check className="tab-check" />}</button>
-        <button className={tab === "employee" ? "active" : ""} onClick={() => setTab("employee")} disabled={!locationVerified}><em>02</em><UserRound /><span><strong>Datos del empleado</strong><small>Dirección autocompletada</small></span>{employeeOk && <Check className="tab-check" />}</button>
+        <button className={tab === "photos" ? "active" : ""} onClick={() => setTab("photos")}><em>01</em><Camera /><span><strong>{noGps ? "Fotografías" : "Fotografías y ubicación"}</strong><small>{noGps ? `${readyPhotos}/3 preparadas` : locationVerified ? "3 fotos con ubicación" : `${readyPhotos}/3 georreferenciadas`}</small></span>{locationVerified && <Check className="tab-check" />}</button>
+        <button className={tab === "employee" ? "active" : ""} onClick={() => void openEmployeeData()} disabled={!locationVerified}><em>02</em><UserRound /><span><strong>Datos del empleado</strong><small>{noGps ? "Datos y dirección de la banca" : "Dirección autocompletada"}</small></span>{employeeOk && <Check className="tab-check" />}</button>
         <button className={tab === "check" ? "active" : ""} onClick={() => setTab("check")} disabled={!employeeOk}><em>03</em><ClipboardCheck /><span><strong>Verificación</strong><small>9 preguntas y evidencias</small></span>{verificationReady && <Check className="tab-check" />}</button>
       </nav>
 
       {error && <div className="alert atlas-alert" role="alert">{error}</div>}{approximateLocation && <div className="alert atlas-alert" role="status">Ubicación aproximada: se guardarán las coordenadas del dispositivo con su margen de error real. Puedes continuar; revisa la dirección de la banca antes de guardar.</div>}
 
       {tab === "photos" && <div className="atlas-pane">
-        <div className="atlas-pane-title"><div><span><Sparkles /> Validación GPS de tres puntos</span><h3>La mejor coordenada entre las tres fotografías</h3><p>Comparamos las tres lecturas, elegimos la de menor margen de error y comparamos su separación considerando el margen de error del GPS.</p></div><strong>{readyPhotos}/3</strong></div>
-        <div className="geo-atlas-layout">
-          <section className={`atlas-map ${bestGeo ? "active" : ""}`}>
+        <div className="atlas-pane-title"><div><span><Sparkles /> {noGps ? "Evidencia fotográfica" : "Validación GPS de tres puntos"}</span><h3>{noGps ? "Toma las tres fotos de la banca" : "La mejor coordenada entre las tres fotografías"}</h3>{!noGps && <p>Comparamos las tres lecturas, elegimos la de menor margen de error y comparamos su separación considerando el margen de error del GPS.</p>}</div><strong>{readyPhotos}/3</strong></div>
+        <div className={noGps ? "atlas-photos-only" : "geo-atlas-layout"}>
+          {!noGps && <section className={`atlas-map ${bestGeo ? "active" : ""}`}>
             <div className="atlas-map-top"><span><i /> SENSOR DE PRECISIÓN · {bestReading?.meta.action ?? "EN ESPERA"}</span><Satellite /></div>
-            {bestGeo ? <iframe title="Punto más preciso de las fotografías" src={mapUrl} loading="lazy" /> : <div className="atlas-map-empty"><Navigation /><strong>Sensor en espera</strong><span>La primera fotografía marcará el punto en el mapa.</span></div>}
+            {bestGeo && navigator.onLine ? <iframe title="Punto más preciso de las fotografías" src={mapUrl} loading="lazy" /> : <div className="atlas-map-empty"><Navigation />
+              <strong>{bestGeo ? "Ubicación guardada" : "Sensor en espera"}</strong>
+              <span>{bestGeo ? "El mapa se puede consultar con conexión." : "La primera fotografía marcará el punto en el mapa."}</span>
+            </div>}
             {bestGeo && <a href={mapLink} target="_blank" rel="noreferrer"><ExternalLink /> Abrir ubicación registrada</a>}
             <div className="atlas-coordinate-strip">
               <article><small>Latitud elegida</small><strong>{bestGeo ? bestGeo.latitude.toFixed(6) : "--.------"}</strong></article>
@@ -448,46 +548,46 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
             </div>
             {bestGeo && <div className="atlas-time"><Clock3 /><span><small>Fotografía con mayor precisión</small><strong>{bestReading?.meta.title} · {formatTime(bestGeo.capturedAt)}</strong></span></div>}
             <div className="atlas-address-preview"><MapPin /><div><small>Dirección detectada</small><strong>{form.direccion || "Esperando fotografía"}</strong><span>{[form.sector, form.municipio, form.provincia].filter(Boolean).join(" · ") || "La dirección aparecerá aquí"}</span></div></div>
-          </section>
+          </section>}
 
           <div className="atlas-photo-stack">
             {evidence.map((meta) => {
               const item = items[meta.key];
               const pointLink = item.geo ? `https://www.openstreetmap.org/?mlat=${item.geo.latitude}&mlon=${item.geo.longitude}#map=19/${item.geo.latitude}/${item.geo.longitude}` : "#";
               const isBest = bestReading?.meta.key === meta.key;
-              return <article className={`atlas-photo-card ${item.geo ? "ready" : ""} ${isBest ? "best-reading" : ""}`} key={meta.key}>
+              return <article className={`atlas-photo-card ${item.geo || noGps && item.file ? "ready" : ""} ${isBest ? "best-reading" : ""}`} key={meta.key}>
                 <label>
                   {item.preview ? <img src={item.preview} alt={meta.title} /> : <span className="atlas-photo-placeholder"><Camera /><small>{meta.action}</small></span>}
                   <input data-photo={meta.key} disabled={!!locating || busy} type="file" accept="image/*,.heic,.heif" capture="environment" onChange={(event) => { const file = event.target.files?.[0] || null; event.target.value = ""; void selected(meta.key, file); }} />
-                  {locating === meta.key && <span className="atlas-photo-loading"><LoaderCircle className="spin" /> Vinculando GPS...</span>}
+                  {locating === meta.key && <span className="atlas-photo-loading"><LoaderCircle className="spin" /> {noGps ? "Preparando foto…" : "Vinculando GPS..."}</span>}
                 </label>
-                <div>{isBest && <span className="best-reading-badge"><Satellite/> Mayor precisión</span>}<small>{meta.action}</small><h4>{meta.title}</h4><p>{meta.help}</p>{item.file&&!item.geo&&<button type="button" disabled={!!locating||busy} onClick={()=>void selected(meta.key,item.file,true)}>Reintentar GPS</button>}{item.geo ? <div className="atlas-photo-meta"><span><Check /> {item.geo.latitude.toFixed(6)}, {item.geo.longitude.toFixed(6)} · ±{Math.round(item.geo.accuracy)} m</span><a href={pointLink} target="_blank" rel="noreferrer"><MapPin/> Ver ubicación registrada</a></div> : <button onClick={() => (document.querySelector(`input[data-photo='${meta.key}']`) as HTMLInputElement)?.click()} style={{ display: "none" }}>Tomar foto</button>}</div>
+                <div>{isBest && <span className="best-reading-badge"><Satellite/> Mayor precisión</span>}<small>{meta.action}</small><h4>{meta.title}</h4><p>{meta.help}</p>{noGps ? item.file && <span><Check /> Foto preparada</span> : <>{item.file&&!item.geo&&<button type="button" disabled={!!locating||busy} onClick={()=>void selected(meta.key,item.file,true)}>Reintentar GPS</button>}{item.geo && <div className="atlas-photo-meta"><span><Check /> {item.geo.latitude.toFixed(6)}, {item.geo.longitude.toFixed(6)} · ±{Math.round(item.geo.accuracy)} m</span><a href={pointLink} target="_blank" rel="noreferrer"><MapPin/> Ver ubicación registrada</a></div>}</>}</div>
               </article>;
             })}
           </div>
         </div>
-        <div className={`photo-location-verification ${locationVerified ? "verified" : readyPhotos === 3 ? "mismatch" : "pending"}`}><ShieldCheck/><div><strong>{locationVerified ? "Ubicaciones compatibles según la precisión GPS" : readyPhotos === 3 ? "Las coordenadas no coinciden" : `Faltan ${3-readyPhotos} fotografías para verificar`}</strong><span>{locationVerified ? `Separación de ${Math.round(locationSpreadMeters)} m dentro del margen GPS. Se usará la coordenada de ${bestReading?.meta.title}.` : readyPhotos === 3 ? `La separación máxima es ${Math.round(locationSpreadMeters)} m y supera la tolerancia calculada con la precisión de las lecturas.` : "Toma las tres fotos físicamente dentro de la misma banca."}</span></div></div>
+        {!noGps && <div className={`photo-location-verification ${locationVerified ? "verified" : readyPhotos === 3 ? "mismatch" : "pending"}`}><ShieldCheck/><div><strong>{locationVerified ? "Ubicaciones compatibles según la precisión GPS" : readyPhotos === 3 ? "Las coordenadas no coinciden" : `Faltan ${3-readyPhotos} fotografías para verificar`}</strong><span>{locationVerified ? `Separación de ${Math.round(locationSpreadMeters)} m dentro del margen GPS. Se usará la coordenada de ${bestReading?.meta.title}.` : readyPhotos === 3 ? `La separación máxima es ${Math.round(locationSpreadMeters)} m y supera la tolerancia calculada con la precisión de las lecturas.` : "Toma las tres fotos físicamente dentro de la misma banca."}</span></div></div>}
         <div className="atlas-live-status"><span className={locating ? "pulse" : ""} /><p>{status}</p></div>
         <div className="atlas-actions"><button className="primary" disabled={!locationVerified || !!locating} onClick={() => void openEmployeeData()}>Continuar a datos del empleado <ChevronRight /></button></div>
       </div>}
 
       {tab === "employee" && <div className="atlas-pane">
-        <div className="atlas-pane-title"><div><span><MapPin /> Dirección obtenida desde evidencia</span><h3>Datos que completa el empleado</h3><p>Revisa la dirección detectada y corrige cualquier detalle antes de continuar.</p></div><span className="fixed-type">Banca de lotería</span></div>
-        <div className="atlas-address-banner"><Navigation /><div><small>Fuente de la ubicación verificada</small><strong>{bestReading?.meta.title} — lectura de mayor precisión</strong><span>{bestGeo?.latitude.toFixed(6)}, {bestGeo?.longitude.toFixed(6)} · {bestGeo ? `±${Math.round(bestGeo.accuracy)} metros` : ""}</span></div><button className="address-refresh" disabled={geocoding || !bestGeo} onClick={() => void refreshAddress()}>{geocoding ? <LoaderCircle className="spin" /> : <MapPin />} {geocoding ? "Buscando..." : "Actualizar dirección"}</button></div>
+        <div className="atlas-pane-title"><div><span><MapPin /> {noGps ? "Dirección de la banca" : "Dirección obtenida desde evidencia"}</span><h3>Datos que completa el empleado</h3><p>{noGps ? "Completa la dirección y los datos del empleado." : "Revisa la dirección detectada y corrige cualquier detalle antes de continuar."}</p></div><span className="fixed-type">Banca de lotería</span></div>
+        {!noGps && <div className="atlas-address-banner"><Navigation /><div><small>Fuente de la ubicación verificada</small><strong>{bestReading?.meta.title} — lectura de mayor precisión</strong><span>{bestGeo?.latitude.toFixed(6)}, {bestGeo?.longitude.toFixed(6)} · {bestGeo ? `±${Math.round(bestGeo.accuracy)} metros` : ""}</span></div><button className="address-refresh" disabled={geocoding || !bestGeo} onClick={() => void refreshAddress()}>{geocoding ? <LoaderCircle className="spin" /> : <MapPin />} {geocoding ? "Buscando..." : "Actualizar dirección"}</button></div>}
         <div className="atlas-fields-grid">
           {field("Nombre completo del empleado", "employeeName", "Nombre y apellido")}
           {field("Código del empleado", "employeeCode", "Opcional")}
-          {field("Calle y dirección", "direccion", "Autocompletada desde la foto")}
-          {field("Sector", "sector", "Autocompletado desde la foto")}
-          {field("Municipio", "municipio", "Autocompletado desde la foto")}
-          {field("Provincia", "provincia", "Autocompletada desde la foto")}
+          {field("Calle y dirección", "direccion", noGps ? "" : "Autocompletada desde la foto")}
+          {field("Sector", "sector", noGps ? "" : "Autocompletado desde la foto")}
+          {field("Municipio", "municipio", noGps ? "" : "Autocompletado desde la foto")}
+          {field("Provincia", "provincia", noGps ? "" : "Autocompletada desde la foto")}
           <label className="honey" aria-hidden="true">Website<input tabIndex={-1} autoComplete="off" value={form.website} onChange={(event) => setForm({ ...form, website: event.target.value })} /></label>
         </div>
         <div className="atlas-actions split"><button className="secondary" onClick={() => setTab("photos")}>Anterior</button><button className="primary" disabled={!employeeOk} onClick={() => setTab("check")}>Continuar a verificación <ChevronRight /></button></div>
       </div>}
 
       {tab === "check" && <div className="atlas-pane">
-        <div className="atlas-pane-title"><div><span><ClipboardCheck /> Verificación estructural y energética</span><h3>Condiciones de la banca</h3><p>Responde las nueve validaciones. Inversor y batería solicitarán una foto georreferenciada cuando selecciones Sí.</p></div><strong>{answerCount}/9</strong></div>
+        <div className="atlas-pane-title"><div><span><ClipboardCheck /> Verificación estructural y energética</span><h3>Condiciones de la banca</h3><p>Responde las nueve validaciones. Inversor y batería solicitarán una foto{noGps ? "" : " georreferenciada"} cuando selecciones Sí.</p></div><strong>{answerCount}/9</strong></div>
         <div className="atlas-question-progress"><i style={{ width: `${Math.round(answerCount * 100 / 9)}%` }} /><span>{Math.round(answerCount * 100 / 9)}% respondido</span></div>
         <div className="atlas-questions">{questions.map((question, index) => <article className={answers[question.key] ? "answered" : ""} key={question.key}>
           <em>{String(index + 1).padStart(2, "0")}</em><div><strong>{question.title}</strong><small>{question.help}</small></div>{question.key === "cashBoxType" ? <div className="answer-segment"><button type="button" className={answers.cashBoxType === "cash_register" ? "active yes" : ""} onClick={() => setAnswers({ ...answers, cashBoxType: "cash_register" })}>Caja registradora</button><button type="button" className={answers.cashBoxType === "wooden_box" ? "active yes" : ""} onClick={() => setAnswers({ ...answers, cashBoxType: "wooden_box" })}>Caja de madera</button><button type="button" className={answers.cashBoxType === "none" ? "active na" : ""} onClick={() => setAnswers({ ...answers, cashBoxType: "none" })}>Ninguna</button></div> : <div className="answer-segment"><button type="button" className={answers[question.key] === "yes" ? "active yes" : ""} onClick={() => setAnswers({ ...answers, [question.key]: "yes" })}>Sí</button><button type="button" className={answers[question.key] === "no" ? "active no" : ""} onClick={() => setAnswers({ ...answers, [question.key]: "no" })}>No</button>{question.allowNotApplicable && <button type="button" className={answers[question.key] === "not_applicable" ? "active na" : ""} onClick={() => setAnswers({ ...answers, [question.key]: "not_applicable" })}>No aplica</button>}</div>}
@@ -503,16 +603,17 @@ export default function EmployeeAuditForm({ agency, group, onBack, onComplete }:
         {equipmentQuestions.map((question, index) => {
           const item = items[question.photoKey];
           const pointLink = item.geo ? `https://www.openstreetmap.org/?mlat=${item.geo.latitude}&mlon=${item.geo.longitude}#map=20/${item.geo.latitude}/${item.geo.longitude}` : "#";
-          return <article className={`equipment-question ${answers[question.key] ? "answered" : ""} ${answers[question.key] === "yes" && item.geo ? "evidence-ready" : ""}`} key={question.key}>
-            <em>{String(questions.length + index + 1).padStart(2, "0")}</em><div><strong>{question.title}</strong><small>{question.help}</small></div>
+          const photoReady = Boolean(item.geo || noGps && item.file);
+          return <article className={`equipment-question ${answers[question.key] ? "answered" : ""} ${answers[question.key] === "yes" && photoReady ? "evidence-ready" : ""}`} key={question.key}>
+            <em>{String(questions.length + index + 1).padStart(2, "0")}</em><div><strong>{question.title}</strong><small>{noGps ? "Selecciona Sí para fotografiar el equipo." : question.help}</small></div>
             <div className="answer-segment equipment-answers">
               <label className={answers[question.key] === "yes" ? "active yes" : ""} onClick={() => setEquipmentAnswer(question.key, question.photoKey, "yes")}><Camera/> Sí<input disabled={!!locating || busy} type="file" accept="image/*,.heic,.heif" capture="environment" onChange={(event) => { const file = event.target.files?.[0] || null; event.target.value = ""; void selected(question.photoKey, file); }}/></label>
               <button type="button" className={answers[question.key] === "no" ? "active no" : ""} onClick={() => setEquipmentAnswer(question.key, question.photoKey, "no")}>No</button>
               <button type="button" className={answers[question.key] === "not_applicable" ? "active na" : ""} onClick={() => setEquipmentAnswer(question.key, question.photoKey, "not_applicable")}>No aplica</button>
             </div>
-            {answers[question.key] === "yes" && <div className={`equipment-photo-capture ${item.geo ? "ready" : ""}`}>
-              <label>{item.preview ? <img src={item.preview} alt={question.photoTitle}/> : <span><Camera/><strong>{question.photoTitle}</strong><small>Toca para abrir la cámara</small></span>}<input disabled={!!locating || busy} type="file" accept="image/*,.heic,.heif" capture="environment" onChange={(event) => { const file = event.target.files?.[0] || null; event.target.value = ""; void selected(question.photoKey, file); }}/>{locating === question.photoKey && <em><LoaderCircle className="spin"/> Capturando GPS...</em>}</label>
-              <div>{item.file&&!item.geo&&<button type="button" disabled={!!locating||busy} onClick={()=>void selected(question.photoKey,item.file,true)}>Reintentar GPS</button>}{item.geo ? <><span><MapPin/> {item.geo.latitude.toFixed(6)}, {item.geo.longitude.toFixed(6)}</span><small>Precisión ±{Math.round(item.geo.accuracy)} m · {formatTime(item.geo.capturedAt)}</small><a href={pointLink} target="_blank" rel="noreferrer"><ExternalLink/> Ver ubicación registrada</a></> : <><strong>Fotografía obligatoria</strong><small>La respuesta Sí necesita evidencia tomada dentro de esta banca.</small></>}</div>
+            {answers[question.key] === "yes" && <div className={`equipment-photo-capture ${photoReady ? "ready" : ""}`}>
+              <label>{item.preview ? <img src={item.preview} alt={question.photoTitle}/> : <span><Camera/><strong>{question.photoTitle}</strong><small>Toca para abrir la cámara</small></span>}<input disabled={!!locating || busy} type="file" accept="image/*,.heic,.heif" capture="environment" onChange={(event) => { const file = event.target.files?.[0] || null; event.target.value = ""; void selected(question.photoKey, file); }}/>{locating === question.photoKey && <em><LoaderCircle className="spin"/> {noGps ? "Preparando foto…" : "Capturando GPS..."}</em>}</label>
+              <div>{!noGps&&item.file&&!item.geo&&<button type="button" disabled={!!locating||busy} onClick={()=>void selected(question.photoKey,item.file,true)}>Reintentar GPS</button>}{item.geo ? <><span><MapPin/> {item.geo.latitude.toFixed(6)}, {item.geo.longitude.toFixed(6)}</span><small>Precisión ±{Math.round(item.geo.accuracy)} m · {formatTime(item.geo.capturedAt)}</small><a href={pointLink} target="_blank" rel="noreferrer"><ExternalLink/> Ver ubicación registrada</a></> : photoReady ? <strong>Foto preparada</strong> : <><strong>Fotografía obligatoria</strong><small>La respuesta Sí necesita evidencia tomada dentro de esta banca.</small></>}</div>
             </div>}
           </article>;
         })}</div>

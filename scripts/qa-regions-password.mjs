@@ -19,6 +19,7 @@ const fixtures={
  '/api/tickets/technicians':{technicians:[]},'/api/tickets/statistics':{},
  '/api/support/catalog':{departments:['GENERAL_SERVICES','TECHNOLOGY'].map((code,i)=>({code,name:i?'Tecnología':'Servicios Generales',description:'Soporte',categories:[],isActive:true}))},
 };
+fixtures['/api/support/directory']=fixtures['/api/support/catalog'];
 const report=[];
 const css=[...readFileSync('src/main.tsx','utf8').matchAll(/import "(\.\/[^"\n]+\.css)"/g)].map(m=>`<link rel="stylesheet" href="/src/${m[1].slice(2)}">`).join('');
 async function setup(viewport,mode){
@@ -65,9 +66,7 @@ try{
    for(const other of regions.filter(r=>r!==region))assert.equal(await page.getByText(`Caso GENERAL_SERVICES SUPPORT ${other}`,{exact:true}).count(),0);
    await page.getByRole('button',{name:new RegExp(`Regiones · ${region}`)}).click();
   }
-  await page.getByRole('button',{name:/Sin región registrada: 1 tickets/}).click();
-  await page.getByRole('navigation',{name:'Opciones de Soporte'}).getByRole('button',{name:/CENTRO OPERATIVO/}).click();
-  await page.getByText('Caso GENERAL_SERVICES SUPPORT sin región',{exact:true}).first().waitFor({state:'attached'});
+  assert.equal(await page.getByRole('region',{name:'Regiones del departamento'}).getByText(/Sin región registrada/).count(),0);
   await page.evaluate(()=>window.renderDepartment('TECHNOLOGY',2));
   await cards.waitFor();assert.match(await cards.getByRole('button',{name:/Gran Santo Domingo/}).innerText(),/1 tickets/);
   await cards.getByRole('button',{name:/Sur/}).click();

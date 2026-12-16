@@ -35,6 +35,8 @@ using Microsoft.Extensions.Logging;
 [CompilerGenerated]
 internal class Program
 {
+	private const string BackendRelease = "V574-GRUPOS-SOLO-PESTANA-SUPERIOR-20261123";
+
 	private static void Main(string[] args)
 	{
 		LoadEnv(Path.Combine(Directory.GetCurrentDirectory(), ".env.local"));
@@ -97,6 +99,13 @@ internal class Program
 		webApplicationBuilder.Services.AddHostedService((IServiceProvider provider) => provider.GetRequiredService<PwaPushService>());
 		webApplicationBuilder.Services.AddSingleton<SupportPresenceTracker>();
 		webApplicationBuilder.Services.AddSingleton<LicenseGuard>();
+		webApplicationBuilder.Services.AddHttpClient("reception-padron", client =>
+		{
+			client.Timeout = TimeSpan.FromSeconds(8);
+			client.MaxResponseContentBufferSize = 4 * 1024 * 1024;
+			client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+		}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+			.RemoveAllLoggers();
 		webApplicationBuilder.Services.AddHttpClient("license-server", (HttpClient client) =>
 		{
 			client.Timeout = TimeSpan.FromSeconds(10.0);
@@ -134,6 +143,11 @@ internal class Program
 				QueueLimit = 0,
 				AutoReplenishment = true
 			}));
+			options.AddPolicy("reception-padron", (HttpContext context) => RateLimitPartition.GetFixedWindowLimiter(
+				ClientKey(context), _ => new FixedWindowRateLimiterOptions
+				{
+					PermitLimit = 15, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true
+				}));
 		});
 		webApplicationBuilder.Services.AddAuthentication("Cookies").AddCookie((CookieAuthenticationOptions options) =>
 		{
@@ -178,6 +192,10 @@ internal class Program
 			{
 				policy.RequireRole("Administrator", "GroupAdministrator");
 			});
+			options.AddPolicy("FieldAuditEvidence", policy => policy.RequireAuthenticatedUser().RequireAssertion(context =>
+				context.User.IsInRole("Administrator") || context.User.IsInRole("GroupAdministrator") || CanAuditWithoutGps(context.User)));
+			options.AddPolicy("ReceptionRegister", policy => policy.RequireAuthenticatedUser().RequireAssertion(context =>
+				ReceptionRegisterEndpoints.CanViewReception(context.User)));
 			options.AddPolicy("TicketCreate", (AuthorizationPolicyBuilder policy) =>
 			{
 				policy.RequireAssertion((AuthorizationHandlerContext context) => HasPermission(context.User, "canCreateTickets"));
@@ -285,6 +303,8 @@ internal class Program
 		webApplication.MapInstitutionalDocumentEndpoints();
 		webApplication.MapAdministrativeFileEndpoints();
 		webApplication.MapAdministrativeAssetEndpoints();
+		webApplication.MapReceptionRegisterEndpoints();
+		webApplication.MapServiceTurnEndpoints();
 		webApplication.MapWarehouseFulfillmentEndpoints();
 		webApplication.Use(async (HttpContext context, Func<Task> next) =>
 		{
@@ -292,10 +312,10 @@ internal class Program
 			context.Response.Headers["X-Frame-Options"] = "DENY";
 			context.Response.Headers["Referrer-Policy"] = "no-referrer";
 			context.Response.Headers["Permissions-Policy"] = "camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), serial=()";
-			context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob: https://www.openstreetmap.org; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://nominatim.openstreetmap.org; worker-src 'self' blob:";
+			context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob: https://www.openstreetmap.org https://www.arcgis.com/apps/Embed/index.html https://www.google.com/maps/embed; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://nominatim.openstreetmap.org; worker-src 'self' blob:";
 			context.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
 			context.Response.Headers["X-Permitted-Cross-Domain-Policies"] = "none";
-			context.Response.Headers["X-Application-Release"] = "V536-WEB-20261116-2120";
+			context.Response.Headers["X-Application-Release"] = BackendRelease;
 			if (context.Request.IsHttps)
 			{
 				context.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
@@ -317,12 +337,14 @@ internal class Program
 		webApplication.UseResponseCompression();
 		webApplication.Use((HttpContext context, Func<Task> next) =>
 		{
-			context.Response.Headers["X-Application-Release"] = "V536-WEB-20261116-2120";
+			context.Response.Headers["X-Application-Release"] = BackendRelease;
 			return next();
 		});
 		webApplication.UseDefaultFiles();
 		FileExtensionContentTypeProvider publicContentTypes = new FileExtensionContentTypeProvider();
 		publicContentTypes.Mappings[".reg"] = "application/octet-stream";
+		publicContentTypes.Mappings[".mjs"] = "text/javascript";
+		publicContentTypes.Mappings[".wasm"] = "application/wasm";
 		webApplication.UseStaticFiles(new StaticFileOptions
 		{
 			ContentTypeProvider = publicContentTypes,
@@ -548,6 +570,47 @@ internal class Program
 				await next();
 			}
 		});
+		webApplication.Use(async (context, next) =>
+		{
+			Exception? failure = null;
+			try
+			{
+				await next(context);
+			}
+			catch (Exception ex)
+			{
+				failure = ex;
+				throw;
+			}
+			finally
+			{
+				var status = failure switch
+				{
+					null => context.Response.StatusCode,
+					AgencyConflict => 409,
+					StorageServiceException storage => storage.Status,
+					SqlException => 503,
+					InvalidOperationException invalid when invalid.Message.StartsWith("MSSQL_CONFIG:", StringComparison.Ordinal) => 503,
+					_ => 500,
+				};
+				var success = status is >= 200 and < 300;
+				var route = success ? OperationalActionAudit.RouteToAudit(context) : OperationalActionAudit.FailureRoute(context, status);
+				if (route != null && !(context.RequestAborted.IsCancellationRequested && failure is OperationCanceledException))
+				{
+					using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+					try
+					{
+						var database = context.RequestServices.GetRequiredService<Database>();
+						if (success) await database.RecordOperationalAction(context.User, context.Request.Method, route, status, timeout.Token);
+						else await database.RecordFailedOperationalAction(context.User, context.Request.Method, route, status, failure, timeout.Token);
+					}
+					catch (Exception ex)
+					{
+						webApplication.Logger.LogWarning(ex, "Could not record operational audit for {Route}", route);
+					}
+				}
+			}
+		});
 		webApplication.UseAuthorization();
 		webApplication.Use(async (HttpContext context, Func<Task> next) =>
 		{
@@ -620,7 +683,8 @@ internal class Program
 			else
 			{
 				string text2 = OperationalPermissions.Required(context.Request.Path.Value ?? "", context.Request.Method);
-				if (!(context.User.Identity?.IsAuthenticated ?? false) || text2 == null || OperationalPermissions.Allowed(context.User, text2))
+				if (!(context.User.Identity?.IsAuthenticated ?? false) || text2 == null || OperationalPermissions.Allowed(context.User, text2) ||
+					AdministrativeProfiles.IncidentGrantAction(context.Request.Path.Value ?? "", context.Request.Method, context.User.Identity?.Name ?? "") != null)
 				{
 					await next();
 				}
@@ -664,7 +728,12 @@ internal class Program
 		webApplication.MapGet("/api/manager-team-members", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
 		{
 			string text2 = AreaManagerAccess.RequestedScope(context.User, context.Request.Query["scope"].FirstOrDefault());
-			return (text2 == null) ? Results.Forbid() : Results.Content("{\"members\":" + await db.DepartmentSupportMembers(text2, ct) + "}", "application/json");
+			if (text2 == null) return Results.Forbid();
+			bool presence = context.Request.Query["presence"] == "1";
+			bool includeInactive = context.Request.Query["directory"] == "1" && text2 == "ALL" && context.User.IsInRole("Administrator");
+			var members = presence ? await db.OperationalLivePresence(text2, ct)
+				: await db.OperationalDirectoryMembers(text2, ct, includeInactive);
+			return Results.Content("{\"members\":" + members + "}", "application/json");
 		})).RequireAuthorization("PortalUser");
 		webApplication.Use(async (HttpContext context, Func<Task> next) =>
 		{
@@ -677,7 +746,7 @@ internal class Program
 				if (flag4)
 				{
 					string value = context.Request.Path.Value;
-					bool flag5 = ((value == "/api/department-support" || value == "/api/department-audit" || value == "/api/manager-team-members") ? true : false);
+					bool flag5 = value is "/api/department-support" or "/api/department-audit" or "/api/department-audit/daily-access" or "/api/manager-team-members";
 					flag4 = flag5;
 				}
 				flag2 = !flag4;
@@ -720,6 +789,9 @@ internal class Program
 			warehouseSubmissionFix = "all-operational-requesters-and-confirmation-20261010",
 			administrativeProfiles = "six-scoped-accounts-20261002",
 			administrativeForms = "excel-bulk-import-edit-revision-audit-v454",
+			administrativeQrPickup = "v639-saved-asset-and-qr-confirmation",
+			workshopWarehouseHandoff = "v645-review-dispatch-serialized-internal-and-agency-equipment",
+			administrativeIntake = "v641-linked-assets-contracts-notices",
 			fuelForms = "gasoline-registration-gas-approval-date-filters-v455",
 			warehouseEditing = "diorly-ana-direct-button-search-inventory-v459",
 			weekendLoans = "vittini-usage-confirmed-returns-v455",
@@ -738,7 +810,8 @@ internal class Program
 			administrativeNavigation = "shared-administration-sections-all-departments-v480",
 			departmentalAdministrativeProfile = "single-profile-exact-administration-permissions-all-departments-v480",
 			warehouseDestinations = "group-agency-own-administration-own-only-supervisors-scoped",
-			release = "V554-V542-DARWIN-20261120",
+			release = BackendRelease,
+			backendOptimizations = "preferred-working-sql-route-targeted-user-lookup-once-only-catalog-v559",
 			managerTicketControl = "department-card-collapsible-users-directory-v495",
 			callCenterTransfers = "supervisors-and-technical-failure-shared-resolution",
 			queryRecovery = "independent-cache-bounded-transient-read-retry",
@@ -761,7 +834,7 @@ internal class Program
 			reportDateRange = "independent-from-to-calendars-including-call-center-v489",
 			callCenterAgentReport = "two-independent-from-to-calendars-v489",
 			selectedFolderTheme = "dark-tree-selection-no-global-white-v491",
-			cacheGuard = "synchronized-html-script-header-release-v500",
+			cacheGuard = "groups-top-tab-only-original-layout-v574",
 			supportCatalog = "technology-cpu-failure-V300",
 			permissions = "technician-resolution-all-profiles-v438-20261017",
 			liveUpdates = "selected-department-tickets-and-findings-v400",
@@ -981,6 +1054,13 @@ internal class Program
 			await db.RecordOperationalError(body, context.User, ct);
 			return Results.Accepted();
 		})).RequireAuthorization("PortalUser").RequireRateLimiting("sensitive-write");
+		webApplication.MapPatch("/api/operational-errors/{id:long}/resolution", async (
+			long id, OperationalErrorResolution body, HttpContext context, Database db, CancellationToken ct) =>
+		{
+			if (!context.User.IsInRole("Administrator")) return Results.Forbid();
+			if (id <= 0 || body.Note?.Length > 300) return Results.BadRequest(new { error = "La nota admite hasta 300 caracteres." });
+			return await db.SetOperationalErrorResolution(id, body, context.User, ct) ? Results.Ok(new { ok = true }) : Results.NotFound();
+		}).RequireAuthorization("PortalUser").RequireRateLimiting("sensitive-write");
 		webApplication.MapGet("/api/department-audit", (Func<string, DateTime?, DateTime?, int?, HttpContext, Database, CancellationToken, Task<IResult>>)(async (string? area, DateTime? from, DateTime? to, int? offset, HttpContext context, Database db, CancellationToken ct) =>
 		{
 			string text2;
@@ -1035,14 +1115,37 @@ internal class Program
 					error = "Selecciona un período de hasta un año."
 				});
 			}
-			return Results.Content(await db.DepartmentOperationalAudit(text3, date.AddHours(4.0), dateTime.AddHours(4.0), offset.GetValueOrDefault(), ct), "application/json");
+			Guid? account = null;
+			if (context.Request.Query.TryGetValue("userId", out var requestedUser))
+			{
+				if (!Guid.TryParse(requestedUser, out var id)) return Results.BadRequest();
+				account = id;
+			}
+			bool errorsOnly = string.Equals(context.Request.Query["mode"], "errors", StringComparison.Ordinal);
+			var errorStatus = context.Request.Query["status"].FirstOrDefault();
+			if (errorStatus is not (null or "pending" or "resolved") || (errorStatus != null && !errorsOnly)) return Results.BadRequest();
+			int limit = 200;
+			if (context.Request.Query.TryGetValue("limit", out var pageSize) &&
+				(!int.TryParse(pageSize, out limit) || limit is < 1 or > 200)) return Results.BadRequest();
+			return Results.Content(await db.DepartmentOperationalAudit(text3, date.AddHours(4.0), dateTime.AddHours(4.0), offset.GetValueOrDefault(), ct, account, errorsOnly, errorStatus, limit), "application/json");
 		})).RequireAuthorization("PortalUser");
+		webApplication.MapGet("/api/department-audit/daily-access", async (
+			string? area, Guid userId, DateOnly from, DateOnly to, HttpContext context, Database db, CancellationToken ct) =>
+		{
+			var scope = AreaManagerAccess.RequestedScope(context.User, area);
+			if (scope == null) return Results.Forbid();
+			if (to < from || to.DayNumber - from.DayNumber >= 31 || from.Year < 2000 ||
+				to > DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-4)))
+				return Results.BadRequest(new { error = "Selecciona hasta 31 días, sin incluir fechas futuras." });
+			var report = await db.OperationalDailyAccess(scope, userId, from, to, ct);
+			return report == null ? Results.NotFound() : Results.Content(report, "application/json");
+		}).RequireAuthorization("PortalUser");
 		webApplication.MapGet("/api/groups", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
 		{
 			(string, string) tuple = UserScope(context);
 			return Results.Ok(new
 			{
-				groups = await db.RecurringAuditGroups(tuple.Item1, tuple.Item2, ct)
+				groups = await db.RecurringAuditGroups(tuple.Item1, CanAuditWithoutGps(context.User) ? "GroupAdministrator" : tuple.Item2, ct)
 			});
 		})).RequireAuthorization("PortalUser");
 		webApplication.MapGet("/api/group", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
@@ -1053,6 +1156,12 @@ internal class Program
 				groups = await db.RecurringAuditGroups(tuple.Item1, tuple.Item2, ct)
 			});
 		})).RequireAuthorization("PortalUser");
+		webApplication.MapGet("/api/field-audit/offline-directory", async (HttpContext context, Database db, CancellationToken ct) =>
+		{
+			if (!CanUseOfflineFieldAudit(context.User)) return Results.Forbid();
+			context.Response.Headers.CacheControl = "private,no-store";
+			return Results.Ok(await db.OfflineFieldAuditDirectory(UserScope(context).Item1, ct));
+		}).RequireAuthorization("FieldAuditEvidence");
 		webApplication.MapGet("/api/panel/groups", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
 		{
 			(string, string) tuple = UserScope(context);
@@ -1081,7 +1190,7 @@ internal class Program
 			(string, string) tuple = UserScope(context);
 			return Results.Ok(new
 			{
-				agencies = await db.RecurringAuditAgencies(grupo.Trim(), tuple.Item1, tuple.Item2, ct)
+				agencies = await db.RecurringAuditAgencies(grupo.Trim(), tuple.Item1, CanAuditWithoutGps(context.User) ? "GroupAdministrator" : tuple.Item2, ct)
 			});
 		})).RequireAuthorization("PortalUser");
 		webApplication.MapGet("/api/panel/agencies", (Func<string, HttpContext, Database, CancellationToken, Task<IResult>>)(async (string? grupo, HttpContext context, Database db, CancellationToken ct) =>
@@ -1242,7 +1351,7 @@ internal class Program
 			bool active = bool.TryParse(context.Request.Query["active"], out bool value) && value;
 			await db.PulseOperationalSession(context.User.FindFirstValue("operational_session_id"), active, ct);
 			return Results.Ok(new { ok = true, active });
-		}));
+		})).RequireAuthorization("PortalUser");
 		webApplication.MapPost("/api/admin/logout", (Func<PersistentSessionInput, HttpContext, Database, CancellationToken, Task<IResult>>)(async (PersistentSessionInput? body, HttpContext context, Database db, CancellationToken ct) =>
 		{
 			await db.RevokePersistentLogin(body?.Token, ct);
@@ -1365,18 +1474,20 @@ internal class Program
 		webApplication.MapGet("/api/support/metrics", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
 		{
 			(string UserId, string Role) scope = UserScope(context);
-			List<SupportDepartmentMetricRow> metrics = scope.Role == "Administrator"
-				? await db.GlobalSupportDepartmentMetrics(ct)
-				: await db.SupportDepartmentMetrics(scope.UserId, scope.Role, HasPermission(context.User, "canAssignTickets") || AreaManagerAccess.Scope(context.User) != null, HasPermission(context.User, "canViewSupportFindings"), context.User.FindFirstValue("support_team"), context.User.Identity?.Name, ct, AreaManagerAccess.Scope(context.User) != null);
+			var manager = AreaManagerAccess.Scope(context.User) != null;
+			var metrics = await Database.RetryTransientRead(token => scope.Role == "Administrator"
+				? db.GlobalSupportDepartmentMetrics(token)
+				: db.SupportDepartmentMetrics(scope.UserId, scope.Role, HasPermission(context.User, "canAssignTickets") || manager, HasPermission(context.User, "canViewSupportFindings"), context.User.FindFirstValue("support_team"), context.User.Identity?.Name, token, manager), ct);
 			return Results.Ok(new { metrics });
 		})).RequireAuthorization("PortalUser");
 		webApplication.MapGet("/api/support/overview", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
 		{
 			(string UserId, string Role) scope = UserScope(context);
-			Task<List<SupportDepartmentRow>> departments = db.SupportCatalogReadOnly(ct);
-			Task<List<SupportDepartmentMetricRow>> metrics = scope.Role == "Administrator"
-				? db.GlobalSupportDepartmentMetrics(ct)
-				: db.SupportDepartmentMetrics(scope.UserId, scope.Role, HasPermission(context.User, "canAssignTickets") || AreaManagerAccess.Scope(context.User) != null, HasPermission(context.User, "canViewSupportFindings"), context.User.FindFirstValue("support_team"), context.User.Identity?.Name, ct, AreaManagerAccess.Scope(context.User) != null);
+			var manager = AreaManagerAccess.Scope(context.User) != null;
+			Task<List<SupportDepartmentRow>> departments = Database.RetryTransientRead(db.SupportCatalogReadOnly, ct);
+			Task<List<SupportDepartmentMetricRow>> metrics = Database.RetryTransientRead(token => scope.Role == "Administrator"
+				? db.GlobalSupportDepartmentMetrics(token)
+				: db.SupportDepartmentMetrics(scope.UserId, scope.Role, HasPermission(context.User, "canAssignTickets") || manager, HasPermission(context.User, "canViewSupportFindings"), context.User.FindFirstValue("support_team"), context.User.Identity?.Name, token, manager), ct);
 			await Task.WhenAll(departments, metrics);
 			return Results.Ok(new
 			{
@@ -1503,7 +1614,8 @@ internal class Program
 		webApplication.MapGet("/api/dashboard/home-summary", (Func<HttpContext, Database, CancellationToken, Task<IResult>>)(async (HttpContext context, Database db, CancellationToken ct) =>
 		{
 			(string userId, string role) = UserScope(context);
-			return Results.Ok(await db.HomeSummary(userId, role, HasPermission(context.User, "canAssignTickets"), context.User.FindFirstValue("support_team"), ct));
+			return Results.Ok(await Database.RetryTransientRead(token =>
+				db.HomeSummary(userId, role, HasPermission(context.User, "canAssignTickets"), context.User.FindFirstValue("support_team"), token), ct));
 		})).RequireAuthorization("PortalUser");
 		webApplication.MapGet("/api/live/stream", (Func<HttpContext, LiveNotificationBroker, CancellationToken, Task>)(async (HttpContext context, LiveNotificationBroker broker, CancellationToken ct) =>
 		{
@@ -2063,6 +2175,15 @@ internal class Program
 				});
 			}
 			IFormCollection form = await request.ReadFormAsync(ct);
+			var scope = UserScope(context);
+			Guid? submissionId = null;
+			if (form.TryGetValue("submissionId", out var queuedSubmission))
+			{
+				if (HasPermission(context.User, "canManageDepartment")) return Results.Forbid();
+				if (request.Headers["X-Ticket-Owner"] != scope.UserId || !Guid.TryParse(queuedSubmission, out var parsed) || parsed == Guid.Empty)
+					return Results.UnprocessableEntity(new { error = "No se pudo identificar la resolución guardada en el dispositivo." });
+				submissionId = parsed;
+			}
 			string status = form["status"].ToString().Trim().ToUpperInvariant();
 			if (string.IsNullOrWhiteSpace(status))
 			{
@@ -2163,13 +2284,12 @@ internal class Program
 				AccuracyMeters = accuracy,
 				LocationCapturedAt = locationCapturedAt
 			}).ToList();
-			(string, string) tuple = UserScope(context);
-			TicketActionResult ticketActionResult = await db.ResolveTicket(id, status, resolution, evidence, tuple.Item1, tuple.Item2, context.User.FindFirstValue("display_name") ?? "Usuario", context.User.FindFirstValue("support_team"), HasPermission(context.User, "canAssignTickets"), HasPermission(context.User, "canResolveTickets"), ct);
+			TicketActionResult ticketActionResult = await db.ResolveTicket(id, status, resolution, evidence, scope.UserId, scope.Role, context.User.FindFirstValue("display_name") ?? "Usuario", context.User.FindFirstValue("support_team"), HasPermission(context.User, "canAssignTickets"), HasPermission(context.User, "canResolveTickets"), ct, submissionId, HasPermission(context.User, TechnicianResolutionPermissions.Marker));
 			if (!ticketActionResult.Ok)
 			{
 				return TicketActionResponse(ticketActionResult);
 			}
-			broker.Publish("ticket-resolved");
+			if (ticketActionResult.Code != "REPLAYED") broker.Publish("ticket-resolved");
 			return Results.Ok(new
 			{
 				ok = true,
@@ -3283,8 +3403,18 @@ internal class Program
 		{
 			groups = await db.AllGroupNames(ct)
 		}))).RequireAuthorization("UserAdministration");
+		webApplication.MapGet("/api/admin/agencies-catalog", async (Database db, CancellationToken ct) =>
+			Results.Ok(new { agencies = await db.AdminAgencyCatalog(ct) })).RequireAuthorization("UserAdministration");
 		webApplication.MapPost("/api/admin/users", (Func<AdminUserCreate, Database, CancellationToken, Task<IResult>>)(async (AdminUserCreate body, Database db, CancellationToken ct) =>
 		{
+			if (body.AgencyIds is { Count: > 500 })
+				return Results.UnprocessableEntity(new { error = "Selecciona un máximo de 500 agencias individuales." });
+			if (body.SportAgencyIds is { Count: > 500 })
+				return Results.UnprocessableEntity(new { error = "Selecciona un máximo de 500 agencias de Grupo Sport." });
+			if (body.Groups is { Count: > 500 })
+			{
+				return Results.UnprocessableEntity(new { error = "Selecciona un máximo de 500 grupos por usuario." });
+			}
 			body = body with
 			{
 				Permissions = new Dictionary<string, bool>(body.Permissions ?? new Dictionary<string, bool>())
@@ -3297,7 +3427,9 @@ internal class Program
 			{
 				body = body with
 				{
-					Permissions = SupportProfilePolicy.ForSave(body.Permissions, Database.SupportStandard)
+					Permissions = body.SupportTeam == "CALL_CENTER"
+						? CallCenterSupportProfile.ForSave(body.Permissions!)
+						: SupportProfilePolicy.ForSave(body.Permissions, Database.SupportStandard)
 				};
 			}
 			string text2 = ValidateUserWithTeam(body.Email, body.DisplayName, body.Role, body.Password, passwordRequired: true, body.SupportTeam);
@@ -3311,6 +3443,10 @@ internal class Program
 			try
 			{
 				return Results.Json(WithEffectivePermissions(await db.CreateAdminUser(body, ct)), (JsonSerializerOptions?)null, (string?)null, (int?)201);
+			}
+			catch (SqlException ex) when (ex.Number == 51058)
+			{
+				return Results.UnprocessableEntity(new { error = "Una agencia seleccionada no está disponible. Actualiza el catálogo." });
 			}
 			catch (AdminUserConflictException)
 			{
@@ -3334,6 +3470,14 @@ internal class Program
 		})).RequireAuthorization("UserAdministration");
 		webApplication.MapPut("/api/admin/users/{id:guid}", (Func<Guid, AdminUserUpdate, HttpContext, Database, CancellationToken, Task<IResult>>)(async (Guid id, AdminUserUpdate body, HttpContext context, Database db, CancellationToken ct) =>
 		{
+			if (body.AgencyIds is { Count: > 500 })
+				return Results.UnprocessableEntity(new { error = "Selecciona un máximo de 500 agencias individuales." });
+			if (body.SportAgencyIds is { Count: > 500 })
+				return Results.UnprocessableEntity(new { error = "Selecciona un máximo de 500 agencias de Grupo Sport." });
+			if (body.Groups is { Count: > 500 })
+			{
+				return Results.UnprocessableEntity(new { error = "Selecciona un máximo de 500 grupos por usuario." });
+			}
 			body = body with
 			{
 				Permissions = new Dictionary<string, bool>(body.Permissions ?? new Dictionary<string, bool>())
@@ -3342,7 +3486,7 @@ internal class Program
 					["usesCustomizedPermissions"] = true
 				}
 			};
-			AdminUserRow? existing = (await db.AdminUsers(ct)).FirstOrDefault(user => user.Id == id);
+			AdminUserRow? existing = await db.AdminUser(id, ct);
 			bool flag = SupportProfilePolicy.IsSupport(body.Role ?? "", body.SupportTeam, body.Permissions);
 			bool flag2 = flag;
 			if (flag2)
@@ -3355,7 +3499,9 @@ internal class Program
 			{
 				body = body with
 				{
-					Permissions = SupportProfilePolicy.ForSave(body.Permissions, Database.SupportStandard)
+					Permissions = body.SupportTeam == "CALL_CENTER"
+						? CallCenterSupportProfile.ForSave(body.Permissions!)
+						: SupportProfilePolicy.ForSave(body.Permissions, Database.SupportStandard)
 				};
 			}
 			if ((object)existing == null)
@@ -3392,6 +3538,10 @@ internal class Program
 				{
 					error = "Usuario no encontrado."
 				}) : Results.Ok(WithEffectivePermissions(adminUserRow));
+			}
+			catch (SqlException ex) when (ex.Number == 51058)
+			{
+				return Results.UnprocessableEntity(new { error = "Una agencia seleccionada no está disponible. Actualiza el catálogo." });
 			}
 			catch (SqlException ex) when (((Func<bool>)delegate
 			{
@@ -3552,7 +3702,8 @@ internal class Program
 					error = "La agencia no es válida."
 				});
 			}
-			string text2 = Validate(body);
+			bool noGps = CanAuditWithoutGps(http.User);
+			string text2 = Validate(body, noGps);
 			if (text2 != null)
 			{
 				return Results.UnprocessableEntity(new
@@ -3581,10 +3732,17 @@ internal class Program
 				});
 			}
 			(string UserId, string Role) scope = UserScope(http);
-			if (!(await db.CanAccessAgency(agencyId, scope.UserId, scope.Role, ct)))
+			bool offlineSubmission = noGps || body.SubmissionId.HasValue;
+			if (offlineSubmission && (!CanUseOfflineFieldAudit(http.User) || body.SubmissionId is not Guid submissionId ||
+				submissionId == Guid.Empty || http.Request.Headers["X-Audit-Owner"] != scope.UserId))
+			{
+				return Results.UnprocessableEntity(new { error = "No se pudo identificar la auditoría guardada en este dispositivo." });
+			}
+			if (!(await db.CanAccessAgency(agencyId, scope.UserId, noGps ? "GroupAdministrator" : scope.Role, ct)))
 			{
 				return Results.Forbid();
 			}
+			if (noGps) body = body with { Geolocation = null };
 			Guid profileId = await db.Submit(agencyId, body, scope.UserId, http.User.Identity?.Name, http.User.FindFirstValue("display_name"), http.Connection.RemoteIpAddress?.ToString(), http.Request.Headers.UserAgent.ToString(), ct);
 			return Results.Json(new
 			{
@@ -3592,7 +3750,7 @@ internal class Program
 				profileId = profileId,
 				uploadToken = tokens.Create(profileId.ToString())
 			}, (JsonSerializerOptions?)null, (string?)null, (int?)201);
-		})).RequireAuthorization("FieldAudit").RequireRateLimiting("sensitive-write");
+		})).RequireAuthorization("FieldAuditEvidence").RequireRateLimiting("sensitive-write");
 		webApplication.MapPost("/api/image", (Func<HttpRequest, Database, Tokens, CancellationToken, Task<IResult>>)(async (HttpRequest request, Database db, Tokens tokens, CancellationToken ct) =>
 		{
 			if (!request.HasFormContentType)
@@ -3618,7 +3776,11 @@ internal class Program
 				}, (JsonSerializerOptions?)null, (string?)null, (int?)403);
 			}
 			(string, string) tuple = UserScope(request.HttpContext);
-			bool flag = !tokens.Verify(form["token"].ToString(), text2);
+			bool noGps = CanAuditWithoutGps(request.HttpContext.User);
+			bool offlineUpload = noGps || request.Headers.ContainsKey("X-Audit-Owner");
+			if (offlineUpload && (!CanUseOfflineFieldAudit(request.HttpContext.User) || request.Headers["X-Audit-Owner"] != tuple.Item1 ||
+				!await db.IsOwnScopedAudit(id, tuple.Item1, noGps, ct))) return Results.Forbid();
+			bool flag = !offlineUpload && !tokens.Verify(form["token"].ToString(), text2);
 			bool flag2 = flag;
 			if (flag2)
 			{
@@ -3671,14 +3833,14 @@ internal class Program
 					error = "El tipo de fotografía no es válido."
 				});
 			}
-			if (!validGeo || !FieldAuditGps.ValidCapture(photoLat, photoLng, photoAccuracy, photoCaptured, DateTimeOffset.UtcNow))
+			if (!noGps && (!validGeo || !FieldAuditGps.ValidCapture(photoLat, photoLng, photoAccuracy, photoCaptured, DateTimeOffset.UtcNow)))
 			{
 				return Results.UnprocessableEntity(new
 				{
 					error = "La fotografía no contiene una ubicación GPS válida."
 				});
 			}
-			if (!(await db.PhotoMatchesProfile(id, photoLat, photoLng, photoAccuracy, photoType, ct)))
+			if (!noGps && !(await db.PhotoMatchesProfile(id, photoLat, photoLng, photoAccuracy, photoType, ct)))
 			{
 				return Results.UnprocessableEntity(new
 				{
@@ -3700,7 +3862,9 @@ internal class Program
 				}
 				else
 				{
-					await db.AttachPhoto(id, photoType, data, file.ContentType, photoLat, photoLng, photoAccuracy, photoCaptured.UtcDateTime, ct);
+					var captured = noGps && (!DateTimeOffset.TryParse(form["photoCapturedAt"], out photoCaptured) || photoCaptured > DateTimeOffset.UtcNow.AddMinutes(2))
+						? DateTime.UtcNow : photoCaptured.UtcDateTime;
+					await db.AttachPhoto(id, photoType, data, file.ContentType, noGps ? null : photoLat, noGps ? null : photoLng, noGps ? null : photoAccuracy, captured, ct, keepExisting: offlineUpload);
 					result = Results.Ok(new
 					{
 						ok = true
@@ -3708,7 +3872,7 @@ internal class Program
 				}
 			}
 			return result;
-		})).RequireAuthorization("FieldAudit").RequireRateLimiting("sensitive-write");
+		})).RequireAuthorization("FieldAuditEvidence").RequireRateLimiting("sensitive-write");
 		webApplication.MapGet("/api/images/{profileId:guid}", (Func<Guid, HttpContext, Database, CancellationToken, Task<IResult>>)(async (Guid profileId, HttpContext context, Database db, CancellationToken ct) =>
 		{
 			(string, string) tuple = UserScope(context);
@@ -3739,6 +3903,10 @@ internal class Program
 		{
 			error = "La ruta solicitada no existe."
 		})));
+		webApplication.MapGet("/auditoria-sin-conexion", (IWebHostEnvironment environment) =>
+			Results.File(Path.Combine(environment.WebRootPath, "auditoria-sin-conexion", "index.html"), "text/html; charset=utf-8"));
+		webApplication.MapGet("/tickets-sin-conexion", (IWebHostEnvironment environment) =>
+			Results.File(Path.Combine(environment.WebRootPath, "index.html"), "text/html; charset=utf-8"));
 		webApplication.MapFallbackToFile("index.html");
 		webApplication.Run();
 		static Dictionary<string, bool> AccountPermissions(AdminIdentity account)
@@ -4696,7 +4864,7 @@ internal class Program
 			}
 			goto IL_024b;
 		}
-		static string? Validate(Submit b)
+		static string? Validate(Submit b, bool noGps)
 		{
 			if (Bad4(b.EmployeeName, 160))
 			{
@@ -4735,6 +4903,7 @@ internal class Program
 				return "Completa las nueve verificaciones del formulario.";
 			}
 			Geo geolocation = b.Geolocation;
+			if (noGps) return null;
 			if ((object)geolocation == null || !FieldAuditGps.Valid(geolocation.Latitude, geolocation.Longitude, geolocation.AccuracyMeters))
 			{
 				return "La ubicación o la precisión GPS no es válida.";
@@ -4754,6 +4923,15 @@ internal class Program
 			}
 			return null;
 		}
+		static bool CanAuditWithoutGps(ClaimsPrincipal user)
+		{
+			if (!HasPermission(user, "canAudit") || HasPermission(user, "canManageDepartment")) return false;
+			string? team = user.FindFirstValue("support_team");
+			return user.IsInRole("Technology") && (team == "TECHNICIANS" || (team is null or "" or "TECHNICAL_FAILURE") && !HasPermission(user, "canAssignTickets"))
+				|| user.IsInRole("GeneralServices") && !HasPermission(user, "canAssignTickets");
+		}
+		static bool CanUseOfflineFieldAudit(ClaimsPrincipal user) =>
+			CanAuditWithoutGps(user) || user.IsInRole("GroupAdministrator") && HasPermission(user, "canAudit");
 		static string? ValidateAgencyDirectoryImport(AgencyDirectoryImport body)
 		{
 			if (body.Agencies == null || body.Agencies.Count == 0)

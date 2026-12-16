@@ -96,6 +96,7 @@ sealed class InstitutionalFile
     public bool CanMove {get;set;}
     // Recomputed for the authenticated reader; never trust a stored capability.
     public bool CanAuthorizeWarehouseRequest {get;set;}
+    public bool FilePreviewAvailable {get;set;}=true;
     public InstitutionalFile ForListSummary()
     {
         // The list never renders signatures or the audit trail. Keeping these fields out
@@ -167,7 +168,7 @@ partial class Database
     }
     public async Task<InstitutionalFile?> InstitutionalDetail(long id,DocumentActor a,CancellationToken ct)
     {
-        await using var c=await Open(ct);await EnsureInstitutionalSchema(c,ct);await using var cmd=new SqlCommand("SELECT metadata FROM dbo.institutional_files WHERE id=@id",c);cmd.Parameters.AddWithValue("@id",id);var json=await cmd.ExecuteScalarAsync(ct) as string;if(json is null)return null;var d=JsonSerializer.Deserialize<InstitutionalFile>(json,InstitutionalJson)!;d.Id=id;await ApplyAdministrativeFolderAccess(c,[d],a,ct);await ApplyTechnicalFailureWarehouseAccess(c,[d],a,ct);if(!d.Accessible(a))return null;d=await WarehouseRecoverLegacyRequest(c,d,json,ct);return d.Accessible(a)?await HydrateInstitutionalFile(d.For(a),ct):null;
+        await using var c=await Open(ct);await EnsureInstitutionalSchema(c,ct);await using var cmd=new SqlCommand("SELECT metadata,file_data FROM dbo.institutional_files WHERE id=@id",c);cmd.Parameters.AddWithValue("@id",id);await using var reader=await cmd.ExecuteReaderAsync(ct);if(!await reader.ReadAsync(ct))return null;var json=reader.GetString(0);var stored=(byte[])reader[1];await reader.DisposeAsync();var d=JsonSerializer.Deserialize<InstitutionalFile>(json,InstitutionalJson)!;d.Id=id;d.FilePreviewAvailable=StorageFiles.CanReadWithoutUnavailableProvider(stored);await ApplyAdministrativeFolderAccess(c,[d],a,ct);await ApplyTechnicalFailureWarehouseAccess(c,[d],a,ct);if(!d.Accessible(a))return null;d=await WarehouseRecoverLegacyRequest(c,d,json,ct);return d.Accessible(a)?await HydrateInstitutionalFile(d.For(a),ct):null;
     }
     public async Task<(InstitutionalFile Document,byte[] Data)?> InstitutionalBytes(long id,DocumentActor a,CancellationToken ct)
     {

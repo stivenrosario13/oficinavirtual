@@ -1,0 +1,85 @@
+@media (min-width: 901px) {
+  .sidebar-layout #portal-sidebar {
+    --sidebar-divider-color: #8ac5f6;
+    background: linear-gradient(155deg, #112c3d 0, #0a1c2b 190px, #071523 100%);
+    border-right-color: var(--sidebar-divider-color);
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-brand {
+    min-height: 82px;
+    border-bottom-color: var(--sidebar-divider-color);
+    background: #0b202b66;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav {
+    gap: 3px;
+    padding: 12px 13px 18px;
+    scrollbar-width: thin;
+    scrollbar-color: #346174 transparent;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-section-label {
+    margin: 13px 2px 3px;
+    padding: 6px 8px 2px;
+    border-top: 1px solid var(--sidebar-divider-color);
+    color: #9ab9ce;
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: .08em;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > .sidebar-section-label:first-of-type {
+    margin-top: 0;
+    border-top: 0;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > button {
+    min-height: 40px;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    border-radius: 9px !important;
+    color: #bfd4e5;
+    box-shadow: none;
+    font-size: 12px;
+    line-height: 1.25;
+    text-align: start;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > button > svg {
+    flex: 0 0 19px;
+    width: 19px;
+    height: 19px;
+    color: #85cce1;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > button:hover {
+    border-color: #30556b !important;
+    background: #142f43 !important;
+    color: #f3faff;
+    transform: none;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > button:is(.active, [aria-current="page"]) {
+    border-color: #3993a7 !important;
+    background: linear-gradient(90deg, #123f51, #123044) !important;
+    box-shadow: inset 3px 0 #68dfed !important;
+    color: #f2fbff;
+  }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > button.active > svg { color: #9cf1fa; }
+
+  .sidebar-layout #portal-sidebar .sidebar-nav > button:focus-visible {
+    outline: 2px solid #8be7f3;
+    outline-offset: -2px;
+  }
+
+  .sidebar-layout.sidebar-collapsed #portal-sidebar .sidebar-nav {
+    padding-inline: 8px;
+  }
+
+  .sidebar-layout.sidebar-collapsed #portal-sidebar .sidebar-nav > button {
+    justify-content: center;
+    padding-inline: 0;
+  }
+}

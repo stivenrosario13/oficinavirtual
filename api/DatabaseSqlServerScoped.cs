@@ -1074,7 +1074,6 @@ sealed partial class Database
     {
         await using (var delete = new SqlCommand("DELETE FROM dbo.admin_user_groups WHERE user_id=@id;", connection, transaction))
         { delete.Parameters.AddWithValue("@id", id.ToString()); await delete.ExecuteNonQueryAsync(ct); }
-        if (role != "GROUP_ADMIN") return;
         foreach (var group in (requested ?? []).Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             const string sql = """
@@ -1691,14 +1690,18 @@ sealed partial class Database
             FROM dbo.agencies a
             LEFT JOIN dbo.agency_profiles p ON p.agency_id=a.id
             WHERE a.is_active=1
-              AND (@scoped=0 OR EXISTS(
+              AND ((@groupSupervisor=0 AND NOT EXISTS(
+                    SELECT 1 FROM dbo.admin_user_groups assigned
+                    WHERE assigned.user_id=@userId
+              )) OR EXISTS(
                     SELECT 1 FROM dbo.admin_user_groups ug
                     WHERE ug.user_id=@userId AND ug.group_name=a.grupo
               ))
             ORDER BY a.grupo,a.terminal;
             """;
         await using var command = new SqlCommand(sql, connection);
-        AddScope(command, userId, role);
+        command.Parameters.AddWithValue("@groupSupervisor", role == "GroupAdministrator" ? 1 : 0);
+        command.Parameters.AddWithValue("@userId", userId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<TicketAgencyRow>();
         var seen = new HashSet<Guid>();
@@ -1720,13 +1723,17 @@ sealed partial class Database
             SELECT COUNT_BIG(*),COALESCE(SUM(CASE WHEN TRY_CONVERT(uniqueidentifier,a.id) IS NULL THEN 1 ELSE 0 END),0)
             FROM dbo.agencies a
             WHERE a.is_active=1
-              AND (@scoped=0 OR EXISTS(
+              AND ((@groupSupervisor=0 AND NOT EXISTS(
+                    SELECT 1 FROM dbo.admin_user_groups assigned
+                    WHERE assigned.user_id=@userId
+              )) OR EXISTS(
                     SELECT 1 FROM dbo.admin_user_groups ug
                     WHERE ug.user_id=@userId AND ug.group_name=a.grupo
               ));
             """;
         await using var command=new SqlCommand(sql,connection);
-        AddScope(command,userId,role);
+        command.Parameters.AddWithValue("@groupSupervisor", role == "GroupAdministrator" ? 1 : 0);
+        command.Parameters.AddWithValue("@userId", userId);
         await using var reader=await command.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return new(Convert.ToInt64(reader.GetValue(0)),Convert.ToInt64(reader.GetValue(1)));
@@ -1849,6 +1856,13 @@ public async Task<List<SupportTicketRow>> Tickets(string userId,string role,bool
                 OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(@userEmail)))
                 OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(@userEmail)),CHARINDEX('@',LTRIM(RTRIM(@userEmail))+'@')-1))
                 OR EXISTS(SELECT 1 FROM dbo.admin_users assigned_user WHERE CONVERT(nvarchar(80),assigned_user.id)=LTRIM(RTRIM(t.assigned_technician_id)) AND LOWER(LTRIM(RTRIM(assigned_user.email)))=LOWER(LTRIM(RTRIM(@userEmail))))
+                OR EXISTS(SELECT 1 FROM dbo.admin_users current_user WHERE NULLIF(LTRIM(RTRIM(@userEmail)),'') IS NOT NULL
+                    AND LOWER(LTRIM(RTRIM(current_user.email)))=LOWER(LTRIM(RTRIM(@userEmail)))
+                    AND LOWER(LTRIM(RTRIM(t.assigned_technician_id))) IN (
+                        LOWER(LTRIM(RTRIM(CONVERT(nvarchar(80),current_user.id)))),
+                        LOWER(LTRIM(RTRIM(current_user.email))),
+                        LOWER(LEFT(LTRIM(RTRIM(current_user.email)),CHARINDEX('@',LTRIM(RTRIM(current_user.email))+'@')-1)),
+                        LOWER(LTRIM(RTRIM(current_user.display_name)))))
                 THEN 1 ELSE 0 END AS is_current) assignment
             -- Las expresiones históricas se conservan como referencia de compatibilidad:
             -- @groupSupervisor=1 AND (t.assigned_technician_id=@userId OR LTRIM(RTRIM(t.assigned_technician_id))=LTRIM(RTRIM(@userId)))
@@ -1895,6 +1909,13 @@ public async Task<List<SupportTicketRow>> Tickets(string userId,string role,bool
                         OR LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LTRIM(RTRIM(@userEmail)))
                         OR (NULLIF(LTRIM(RTRIM(@userEmail)),'') IS NOT NULL AND LOWER(LTRIM(RTRIM(t.assigned_technician_id)))=LOWER(LEFT(LTRIM(RTRIM(@userEmail)),CHARINDEX('@',LTRIM(RTRIM(@userEmail))+'@')-1)))
                         OR EXISTS(SELECT 1 FROM dbo.admin_users assigned_user WHERE CONVERT(nvarchar(80),assigned_user.id)=LTRIM(RTRIM(t.assigned_technician_id)) AND LOWER(LTRIM(RTRIM(assigned_user.email)))=LOWER(LTRIM(RTRIM(@userEmail))))
+                        OR EXISTS(SELECT 1 FROM dbo.admin_users current_user WHERE NULLIF(LTRIM(RTRIM(@userEmail)),'') IS NOT NULL
+                            AND LOWER(LTRIM(RTRIM(current_user.email)))=LOWER(LTRIM(RTRIM(@userEmail)))
+                            AND LOWER(LTRIM(RTRIM(t.assigned_technician_id))) IN (
+                                LOWER(LTRIM(RTRIM(CONVERT(nvarchar(80),current_user.id)))),
+                                LOWER(LTRIM(RTRIM(current_user.email))),
+                                LOWER(LEFT(LTRIM(RTRIM(current_user.email)),CHARINDEX('@',LTRIM(RTRIM(current_user.email))+'@')-1)),
+                                LOWER(LTRIM(RTRIM(current_user.display_name)))))
                     THEN 1 ELSE 0 END AS bit),
                     CAST(CASE WHEN t.created_by_user_id=@userId THEN 1 ELSE 0 END AS bit)
             FROM @visible v

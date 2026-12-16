@@ -62,3 +62,5 @@
 .warehouse-request-editor button:hover:not(:disabled),.warehouse-request-editor button:focus-visible{background:#205574!important;border-color:#6fd6f3!important}
 .warehouse-request-editor>button:last-child{background:#1384a9!important;border-color:#4bd2f4!important}
 .warehouse-request-editor button:disabled{cursor:not-allowed!important;opacity:.5!important}
+.warehouse-pickup-native{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(620px,calc(100% - 36px));z-index:auto}
+.warehouse-pickup-native::backdrop{background:#020b16cc}

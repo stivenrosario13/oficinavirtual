@@ -1,5 +1,9 @@
 import {passwordChangeEvent,startSessionValidation} from "@/lib/session-validation";
+import {setOperationalErrorReporting} from "@/lib/operational-error-report";
 import { apiFetch as fetch } from "@/lib/api-fetch";
+import { prepareRequestBoards } from "@/lib/request-board-cache";
+import { canUseOfflineFieldAudit, clearAuditSession, fieldAuditStorage, offlineAuditSession, prepareOfflineFieldAudit, rememberAuditSession, standaloneFieldAudit, syncFieldAudits, technicianAudit } from "@/lib/field-audit-offline";
+import { canResolveTicketsOffline, clearOfflineTicketSession, offlineTicketSession, prepareOfflineTickets, requestTicketSync, standaloneTicketWorkspace } from "@/lib/offline-ticket-resolution";
 import { lazy as reactLazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { lazySection as lazy } from './components/vite/LazySection';
@@ -12,6 +16,8 @@ const WarehouseSupport=lazy(()=>import('./components/vite/WarehouseSupport'));
 const WarehouseLiveQueuePage=lazy(()=>import('./components/vite/WarehouseLiveQueuePage'));
 const WarehouseRequestComposer=lazy(()=>import('./components/vite/WarehouseRequestComposer'));
 const AdminHeaderVoiceAssistant=reactLazy(()=>import('./components/vite/AdminHeaderVoiceAssistant'));
+const TicketWorkAlerts = reactLazy(() => import("./components/vite/TicketWorkAlerts"));
+import "./ticket-work-alerts.css";
 import {
   BarChart3,
   Bell,
@@ -33,8 +39,10 @@ import {
   LogOut,
   MapPin,
   Menu,
+  LayoutGrid,
   MessageCircle,
   Monitor,
+  Ticket,
   Search,
   ScrollText,
   Settings,
@@ -45,37 +53,54 @@ import {
   X,
 } from "lucide-react";
 const EvidenceSuccess=lazy(()=>import("@/components/vite/EvidenceSuccess"));
-const EmployeeAuditForm=lazy(()=>import("@/components/vite/EmployeeAuditForm"));
+const loadEmployeeAuditForm=()=>import("@/components/vite/EmployeeAuditForm");
+const EmployeeAuditForm=lazy(loadEmployeeAuditForm);
 import PortalLogin from "@/components/vite/PortalLogin";
 const ProfileSettings=lazy(()=>import("@/components/vite/ProfileSettings"));
 const SupportChat=lazy(()=>import("@/components/vite/SupportChat"));
 import type { PortalSession } from "@/lib/session";
 import { sessionRoleLabel } from "@/lib/session";
-import {isAdministrativeProfile,isIncidentOperatorAccount} from './lib/administrative-profiles';
+import {canConsultAgencyContracts,canViewReceptionRegister,isAdministrativeProfile,isIncidentOperatorAccount} from './lib/administrative-profiles';
 import {userDepartments} from './lib/user-departments';
 const ManagerDepartmentSupport=lazy(()=>import('./components/vite/ManagerDepartmentSupport'));
 const DepartmentWorkspace=lazy(()=>import('./components/vite/AdministrativeWorkspace'));
 import DepartmentDocumentNavigation, {type DepartmentDocumentSection} from './components/vite/DepartmentDocumentNavigation';
 import type { OperationsTicket } from "@/lib/operations-center";
-import {deviceDate,deviceTimestamp} from "@/lib/display";
+import {deviceDate,deviceTimestamp,fmtDateTime} from "@/lib/display";
 import type {VoiceWarehouseBatch} from "@/lib/voice-operation-assistant";
 
 const EquipmentTracking = lazy(async()=>{const module=await import("./components/vite/WorkshopBoard");return {default:module.EquipmentTracking};});
 const AdminPanel = lazy(() => import("@/components/vite/AdminPanel"));
 const UsersPermissionsWorkspace = lazy(() => import('./components/vite/UsersPermissionsWorkspace'));
 const TicketCenter = lazy(() => import("@/components/vite/TicketCenter"));
+const ReceptionRegister = lazy(() => import("@/components/vite/ReceptionRegister"));
+const ServiceTurns = lazy(() => import("@/components/vite/ServiceTurns"));
+const loadOfflineTechnicianTickets = () => import("@/components/vite/OfflineTechnicianTickets");
+const OfflineTechnicianTickets = lazy(loadOfflineTechnicianTickets);
+const readOfflineWorkspace = async () => {
+  if (!standaloneFieldAudit) {
+    const tickets = await offlineTicketSession().catch(() => undefined);
+    if (tickets) return { ...tickets, kind: "tickets" as const };
+  }
+  const audit = standaloneTicketWorkspace ? undefined : await offlineAuditSession().catch(() => undefined);
+  return audit ? { ...audit, kind: "audit" as const } : undefined;
+};
 const OperationsCenter = lazy(() => import("@/components/vite/OperationsCenter"));
 import AdministrativeNavigation, {type AdministrativeSection} from "./components/vite/AdministrativeNavigation";
+import AdministrativeNotices from "./components/vite/AdministrativeNotices";
 const AdministrativePortal = lazy(() => import("@/components/vite/AdministrativePortal"));
 const AdministrativeRequests = lazy(() => import("@/components/vite/AdministrativeRequests"));
 const ExecutiveReports = lazy(() => import("@/components/vite/ExecutiveReports"));
-import PortalHome, { type PortalHomeModule } from "@/components/vite/PortalHome";
+import PortalHome, { PortalControlPanel, type PortalHomeModule } from "@/components/vite/PortalHome";
+import MobileDirectMenu from "@/components/vite/MobileDirectMenu";
+import "./portal-mobile-navigation-order.css";
 
 const StorageMigrationPanel = lazy(() => import("./components/vite/StorageMigrationPanel"));
 const AgencyLocations = lazy(() => import("./components/vite/AgencyLocations"));
 
 type PortalView =
   | "home"
+  | "controlPanel"
   | "locations"
   | "storage"
   | "audit"
@@ -92,6 +117,10 @@ type PortalView =
   | "warehouseQueue"
   | "workshop"
   | "reception"
+  | "contractLookup"
+  | "receptionRegister"
+  | "serviceTurns"
+  | "warehouseRequests"
   | "systemAudit"
   | "queue"
   | "incidentReports";
@@ -109,6 +138,10 @@ type Agency = {
   auditCount?: number;
   lastAuditedAt?: string | null;
   status?: "PENDING" | "COMPLETED" | "REVIEW_REQUIRED";
+  direccion?: string | null;
+  sector?: string | null;
+  municipio?: string | null;
+  provincia?: string | null;
 };
 type Geo = {
   latitude: number;
@@ -353,15 +386,8 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
 const initialViewForSession = (
   authenticated: PortalSession,
 ): PortalView => {
+  if (standaloneFieldAudit && canUseOfflineFieldAudit(authenticated)) return "audit";
   if (isIncidentOperatorAccount(authenticated.email, authenticated.displayName)) return "incidentReports";
-  if (isAdministrativeProfile(authenticated) || authenticated.role === "Department" && authenticated.permissions.canManageDepartment) return "reception";
-  if (authenticated.supportTeam === "WAREHOUSE") return "warehouse";
-  if (authenticated.supportTeam === "WORKSHOP") return "workshop";
-  if (authenticated.role === "Administrator" && authenticated.permissions.canViewSupportDashboard) return "tickets";
-  if (authenticated.role === "GroupAdministrator" && authenticated.permissions.canAudit) return "audit";
-  if (authenticated.permissions.canAudit) return "audit";
-  if (authenticated.permissions.canViewDashboard) return "dashboard";
-  if (authenticated.permissions.canViewSupportDashboard) return "tickets";
   return "home";
 };
 
@@ -396,6 +422,11 @@ export default function App() {
   const [departmentDocumentSection,setDepartmentDocumentSection]=useState<DepartmentDocumentSection>("files");
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [session, setSession] = useState<PortalSession | null>(null);
+  const [offlineAuditMode, setOfflineAuditMode] = useState(false);
+  const [offlineTicketMode, setOfflineTicketMode] = useState(false);
+  const [queuedAudits, setQueuedAudits] = useState<{id:string;agency:string;error?:string}[]>([]);
+  const [lastAuditSynced, setLastAuditSynced] = useState<{agency:string;at:string} | undefined>();
+  useEffect(() => { prepareRequestBoards(session, fetch); }, [session]);
   const [checkingSession, setCheckingSession] = useState(true);
   const [profileOpen, setProfileOpen] = useState(false);
   const [headerAccountOpen, setHeaderAccountOpen] = useState(false);
@@ -449,17 +480,31 @@ export default function App() {
     setPushPromptOpen(false);localStorage.setItem('push-prompt-dismissed','1');
   },[]);
   useEffect(() => {
-    if (!session || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
-    navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(async registration => {
-      await registration.update();
-      if (Notification.permission === 'default') return;
-      if (Notification.permission !== 'granted') return;
-      const keyResponse=await fetch('/api/push/public-key',{cache:'no-store'});if(!keyResponse.ok)return;const keyData=await keyResponse.json();
-      if (!keyData.publicKey) return;
-      const subscription=await ensurePushSubscription(registration,String(keyData.publicKey));
-      const saved=await fetch('/api/push/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(subscription)});if(!saved.ok)throw new Error('No se pudo renovar la suscripción push.');
-    }).catch(()=>undefined);
-  }, [session]);
+    if (!session?.id || session.mustChangePassword || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
+    const cancel = new AbortController();
+    let pending = false, registered = false;
+    async function renewPush() {
+      if (pending || registered || cancel.signal.aborted || !navigator.onLine) return;
+      pending = true;
+      try {
+        const registration = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+        if (cancel.signal.aborted || Notification.permission !== 'granted') return;
+        const keyResponse = await fetch('/api/push/public-key', { cache: 'no-store', signal: cancel.signal });
+        if (!keyResponse.ok) return;
+        const { publicKey } = await keyResponse.json();
+        if (!publicKey || cancel.signal.aborted) return;
+        const subscription = await ensurePushSubscription(registration, String(publicKey));
+        const saved = await fetch('/api/push/subscriptions', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(subscription), signal: cancel.signal,
+        });
+        registered = saved.ok;
+      } catch { /* A reconnect can renew an unsaved subscription. */ }
+      finally { pending = false; }
+    }
+    window.addEventListener('online', renewPush);
+    void renewPush();
+    return () => { cancel.abort(); window.removeEventListener('online', renewPush); };
+  }, [session?.id, session?.mustChangePassword]);
   useEffect(() => {
     if(!session||!('Notification' in window))return;
     setPushPromptOpen(Notification.permission==='default'&&localStorage.getItem('push-prompt-dismissed')!=='1');
@@ -468,7 +513,7 @@ export default function App() {
   const [warehouseNotificationId,setWarehouseNotificationId]=useState<number|null>(null);
   const notificationSnapshot = useRef<Set<string> | null>(null);
 
-  const openTicketFromOperations = useCallback((ticket: OperationsTicket) => {
+  const openTicketFromOperations = useCallback((ticket: Pick<OperationsTicket, "id" | "ticketNumber" | "assignedDepartment" | "ticketType" | "status">) => {
     setSelectedSupportDepartment(ticket.assignedDepartment);
     setDepartmentEntry({ key: Date.now(), department: ticket.assignedDepartment, section: "support" });
     setSupportNavigation({
@@ -490,15 +535,35 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/license/status", { cache: "no-store" })
+    const checkLicense = () => {
+      if (!navigator.onLine) {
+        void readOfflineWorkspace().then(cached => {
+          if (active) setLicense(cached?.license || { enabled: true, allowed: false, status: "UNAVAILABLE", code: "OFFLINE_NOT_PREPARED", message: "Abre Oficina Virtual con conexión para preparar este dispositivo.", usingGracePeriod: false });
+        }).catch(() => { if (active) setLicense({ enabled: true, allowed: false, status: "UNAVAILABLE", code: "OFFLINE_NOT_PREPARED", message: "El dispositivo no tiene una autorización guardada.", usingGracePeriod: false }); });
+        return;
+      }
+      void fetch("/api/license/status", { cache: "no-store", signal: AbortSignal.timeout(8000) })
+      .catch(() => null)
       .then(async (response) => {
+        if (!response || response.status >= 500) {
+          const cached = await offlineTicketSession().catch(() => undefined);
+          if (cached) {
+            if (active) setLicense(cached.license);
+            return;
+          }
+          throw new Error("LICENSE_UNAVAILABLE");
+        }
         const data = await readLicenseStatus(response);
+        if (!data.allowed) await Promise.allSettled([clearAuditSession(), clearOfflineTicketSession()]);
         if (active) setLicense(data);
       })
       .catch(() => {
         if (active) setLicense({ enabled: true, allowed: false, status: "UNAVAILABLE", code: "LICENSE_UNAVAILABLE", message: "No fue posible comprobar la autorización del sistema. Contacte al soporte técnico.", usingGracePeriod: false });
       });
-    return () => { active = false; };
+    };
+    checkLicense();
+    window.addEventListener('online', checkLicense);
+    return () => { active = false; window.removeEventListener('online', checkLicense); };
   }, []);
 
   useEffect(() => {
@@ -546,6 +611,7 @@ export default function App() {
     });
   };
   useEffect(() => {
+    let mounted = true;
     const restore=async()=>{
       // Las consultas conservan estas llamadas explícitas para el cookie persistente:
       // fetch("/api/admin/session", { cache: "no-store", credentials: "same-origin" })
@@ -566,7 +632,7 @@ export default function App() {
           } finally { window.clearTimeout(timer); }
           await new Promise(resolve=>window.setTimeout(resolve,350*(attempt+1)));
         }
-        if(!response)throw networkError instanceof Error?networkError:new Error("El servidor no respondió.");
+        if(!response || response.status >= 500)throw networkError instanceof Error?networkError:new Error("El servidor no respondió.");
         return response;
       };
       let response=await readSession("/api/admin/session");
@@ -580,17 +646,72 @@ export default function App() {
       }
       return restored;
     };
-    restore()
-      .then((restored) => {
+    const restoreOnline = (initial: boolean) => restore()
+      .then(async (restored) => {
+        if (!mounted) return;
         if (!restored.authenticated || !restored.permissions || !restored.role)
+        {
+          await Promise.allSettled([clearAuditSession(), clearOfflineTicketSession()]);
+          setSession(null);
+          setOfflineAuditMode(false);
+          setOfflineTicketMode(false);
           return;
+        }
         const authenticated = restored as PortalSession;
         setSession(authenticated);
-        setView(initialViewForSession(authenticated));
+        setOfflineAuditMode(false);
+        if (initial) setView(initialViewForSession(authenticated));
       })
-      .catch(() => undefined)
-      .finally(() => setCheckingSession(false));
+      .catch(async () => {
+        if (initial) await restoreOffline(navigator.onLine).catch(() => undefined);
+      })
+      .finally(() => { if (mounted && initial) setCheckingSession(false); });
+    const restoreOffline = async (ticketsOnly = false) => {
+      const cached = await readOfflineWorkspace();
+      if (!mounted || !cached || ticketsOnly && cached.kind !== "tickets") return;
+      setSession(cached.session);
+      setOfflineAuditMode(cached.kind === "audit");
+      setOfflineTicketMode(cached.kind === "tickets");
+      setView(cached.kind);
+    };
+    const reconnect = () => { void restoreOnline(false); };
+    if (!navigator.onLine) {
+      void restoreOffline().catch(() => undefined).finally(() => { if (mounted) setCheckingSession(false); });
+    } else void restoreOnline(true);
+    window.addEventListener('online', reconnect);
+    return () => { mounted = false; window.removeEventListener('online', reconnect); };
   }, []);
+
+  useEffect(() => {
+    if (!session || !license?.allowed || standaloneFieldAudit || offlineTicketMode) return;
+    if (!canResolveTicketsOffline(session)) { void clearOfflineTicketSession().catch(() => undefined); return; }
+    const controller = new AbortController();
+    let preparing = false;
+    let prepared = false;
+    const prepare = () => {
+      if (!navigator.onLine || preparing || prepared) return;
+      preparing = true;
+      void prepareOfflineTickets(session, license, loadOfflineTechnicianTickets, controller.signal)
+        .then(() => { prepared = true; })
+        .catch(() => undefined)
+        .finally(() => { preparing = false; });
+    };
+    const reconnect = () => { prepared = false; prepare(); };
+    prepare();
+    window.addEventListener('online', reconnect);
+    window.addEventListener('focus', prepare);
+    return () => { controller.abort(); window.removeEventListener('online', reconnect); window.removeEventListener('focus', prepare); };
+  }, [session, license, offlineTicketMode]);
+
+  useEffect(() => {
+    if (!canResolveTicketsOffline(session)) return;
+    const sync = () => void requestTicketSync().catch(() => undefined);
+    sync();
+    window.addEventListener('online', sync);
+    window.addEventListener('focus', sync);
+    const timer = window.setInterval(sync, 30000);
+    return () => { window.removeEventListener('online', sync); window.removeEventListener('focus', sync); window.clearInterval(timer); };
+  }, [session]);
 
   const accountUpdateRef = useRef({changing:false,generation:0,checking:false});
   useEffect(() => {
@@ -618,18 +739,73 @@ export default function App() {
 
   useEffect(() => {
     if (!session?.id) return;
-    return startSessionValidation(() => {
+    setOperationalErrorReporting(!session.mustChangePassword);
+    const stopValidation=startSessionValidation(() => {
       localStorage.removeItem(persistentSessionStorageKey);
       setSession(null);
       setProfileOpen(false);
-    });
-  }, [session?.id,session?.persistentSessionToken]);
+    },!session.mustChangePassword);
+    return ()=>{stopValidation();setOperationalErrorReporting(false);};
+  }, [session?.id,session?.persistentSessionToken,session?.mustChangePassword]);
+
+  const technicalAuditor = technicianAudit(session);
+  const auditOwner = canUseOfflineFieldAudit(session) ? session?.id : undefined;
+  useEffect(() => {
+    if (!session || !license?.allowed || offlineAuditMode || standaloneTicketWorkspace) return;
+    if (!canUseOfflineFieldAudit(session)) { void clearAuditSession().catch(() => undefined); return; }
+    let mounted = true;
+    const prepare = async () => {
+      try {
+        await rememberAuditSession(session, license);
+        if (!mounted || !navigator.onLine) return;
+        await Promise.all([
+          prepareOfflineFieldAudit(loadEmployeeAuditForm),
+          api<Record<string,Agency[]>>('/api/field-audit/offline-directory')
+            .then(directory => fieldAuditStorage().put(`directory:${session.id}`, directory)),
+        ]);
+      } catch { /* The queue retains any evidence already saved locally. */ }
+    };
+    void prepare();
+    return () => { mounted = false; };
+  }, [session, license, offlineAuditMode]);
+
+  useEffect(() => {
+    if (!auditOwner) { setQueuedAudits([]); setLastAuditSynced(undefined); return; }
+    let mounted = true;
+    const read = () => { void (async()=>{
+      try {
+        const storage=fieldAuditStorage();
+        const [rows, receipt]=await Promise.all([storage.list(auditOwner),storage.get<{agency:string;at:string}>(`last-synced:${auditOwner}`)]);
+        if (mounted) { setQueuedAudits(rows); setLastAuditSynced(receipt); }
+      } catch { /* A blocked IndexedDB is reported when saving the form. */ }
+    })(); };
+    const receive = (event: MessageEvent) => { if (event.data?.type === 'FIELD_AUDIT_UPDATED') read(); };
+    const reconnect = () => { read(); void syncFieldAudits().catch(() => undefined); };
+    read();
+    window.addEventListener('field-audit-queue-changed', read);
+    window.addEventListener('online', reconnect);
+    window.addEventListener('focus', reconnect);
+    navigator.serviceWorker?.addEventListener('message', receive);
+    const timer = window.setInterval(reconnect, 30000);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      window.removeEventListener('field-audit-queue-changed', read);
+      window.removeEventListener('online', reconnect);
+      window.removeEventListener('focus', reconnect);
+      navigator.serviceWorker?.removeEventListener('message', receive);
+    };
+  }, [auditOwner]);
 
   const loadGroups = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
-      setGroups((await api<{ groups: Group[] }>("/api/groups")).groups);
+      if (!navigator.onLine && auditOwner) {
+        const directory = await fieldAuditStorage().get<Record<string,Agency[]>>(`directory:${auditOwner}`);
+        if (!directory) throw new Error("El catálogo todavía no está guardado en este dispositivo.");
+        setGroups(Object.entries(directory).map(([grupo, agencies]) => ({ grupo, pending: agencies.length })));
+      } else setGroups((await api<{ groups: Group[] }>("/api/groups")).groups);
     } catch (loadError) {
       expireIfUnauthorized(loadError);
       if (!silent) {
@@ -641,13 +817,16 @@ export default function App() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [expireIfUnauthorized]);
+  }, [expireIfUnauthorized, auditOwner]);
 
   const loadAgenciesForGroup = useCallback(async (value: string, silent = false) => {
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
-      const rows = (
+      const directory = auditOwner
+        ? await fieldAuditStorage().get<Record<string, Agency[]>>(`directory:${auditOwner}`)
+        : undefined;
+      const rows = directory ? directory[value] || [] : (
         await api<{ agencies: Agency[] }>(
           `/api/agencies?grupo=${encodeURIComponent(value)}`,
         )
@@ -667,7 +846,7 @@ export default function App() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [expireIfUnauthorized]);
+  }, [expireIfUnauthorized, auditOwner]);
 
   const sessionId = session?.id;
   const sessionMustChangePassword = session?.mustChangePassword;
@@ -902,6 +1081,9 @@ export default function App() {
   const logout = async () => {
     const token=storedPersistentSession();
     localStorage.removeItem(persistentSessionStorageKey);
+    await Promise.allSettled([clearAuditSession(), clearOfflineTicketSession()]);
+    setOfflineAuditMode(false);
+    setOfflineTicketMode(false);
     await fetch("/api/admin/logout", { method: "POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token}) }).catch(() => undefined);
     setSession(null);
     setGroups([]);
@@ -1147,6 +1329,10 @@ export default function App() {
       />
     );
 
+  if (offlineTicketMode && canResolveTicketsOffline(session)) return <Suspense fallback={<Loading/>}><OfflineTechnicianTickets key={session.id} owner={session.id}/></Suspense>;
+  if (standaloneTicketWorkspace) return canResolveTicketsOffline(session)
+    ? <Suspense fallback={<Loading/>}><OfflineTechnicianTickets key={session.id} owner={session.id}/></Suspense>
+    : <main className="workspace"><h1>Mis tickets sin conexión</h1><p>Esta sección requiere un perfil técnico con permiso para resolver tickets.</p><a href="/">Volver a Oficina Virtual</a></main>;
   if(session.permissions['profile:WAREHOUSE_REQUESTER'])return <Suspense fallback={<Loading/>}><WarehouseRequesterWorkspace session={session} onLogout={()=>void logout()} onSession={setSession}/></Suspense>;
   const isAdministrator = session.role === "Administrator";
   const managerDepartment=session.assignedDepartment||((session.role==='Warehouse'||session.supportTeam==='WAREHOUSE')?'WAREHOUSE':session.supportTeam==='WORKSHOP'?'WORKSHOP':session.supportTeam==='CALL_CENTER'||session.supportTeam==='TECHNICAL_FAILURE'?session.supportTeam:session.supportDepartment||(session.role==='Administrative'?'ADMINISTRATIVE':session.role==='GroupAdministrator'?'SUPERVISION':null));
@@ -1156,7 +1342,10 @@ export default function App() {
   const managerDepartmentName=userDepartments.find(([code])=>code===managerDepartment)?.[1]||'Departamento';
   const isSupervisor = session.role === "GroupAdministrator";
   const incidentOperator=isIncidentOperatorAccount(session.email,session.displayName);
-  const canViewIncidentReports=isAdministrator||isSupervisor||incidentOperator;
+  const canViewForms=session.permissions.canViewDocuments===true;
+  const canLookupContracts=canConsultAgencyContracts(session);
+  const canOpenReceptionRegister=canViewReceptionRegister(session);
+  const canViewIncidentReports=canViewForms&&(isAdministrator||isSupervisor||incidentOperator);
   const isWarehouseOperator = session.role === "Warehouse" || session.supportTeam === "WAREHOUSE";
   const isWorkshopOperator = session.supportTeam === "WORKSHOP";
   const isMaintenanceOperator = isWarehouseOperator || isWorkshopOperator;
@@ -1167,17 +1356,22 @@ export default function App() {
     !usesAdministrativeSidebar &&
     !session.permissions.canManageDepartment &&
     session.supportDepartment &&
-    !isMaintenanceOperator &&
-    (session.supportTeam === "TECHNICIANS" || !session.permissions.canAssignTickets),
+    !isWarehouseOperator &&
+    (!isWorkshopOperator || session.permissions["profile:TECHNICIAN"]) &&
+    (session.permissions["profile:TECHNICIAN"] || session.supportTeam === "TECHNICIANS" || !session.permissions.canAssignTickets),
   );
   const canOpenLiveQueue=Boolean(!isPersonalTechnician&&(isAdministrator||session.supportDepartment)&&session.permissions.canViewSupportDashboard);
+  const canViewSupportInHome = isAdministrator || session.permissions.canViewSupportDashboard ||
+    isSupervisor && !session.permissions.usesExplicitPermissions && session.permissions.canCreateTickets;
   const canOpenTicketWorkspace =
     session.permissions.canViewSupportDashboard || isSupervisor || isWarehouseOperator;
+  const canRequestWarehouse = session.permissions.canRequestWarehouse === true;
   const canOpenWarehouse = isAdministrator || isWarehouseOperator || (isDepartmentManager && session.role !== "Department");
   const canOpenWarehouseQueue = isAdministrator || isWarehouseOperator;
   const canOpenWorkshop = canManageWorkshop(session);
   const viewLabel: Record<PortalView, string> = {
     home: "Inicio",
+    controlPanel: "Panel de control",
     locations: "Ubicaciones de agencias",
     storage: "Almacenamiento",
     audit: "Auditoría de campo",
@@ -1193,12 +1387,18 @@ export default function App() {
     warehouse: "Departamento de Almacén",
     warehouseQueue: "Control diario de Almacén",
     workshop: "Departamento Taller",
-    reception: "Recepción virtual",
+    reception: "Solicitudes administrativas",
+    contractLookup: "Consulta de contratos",
+    receptionRegister: "Registro de Recepción",
+    serviceTurns: "Turnos de atención",
+    warehouseRequests: "Solicitudes a Almacén",
     systemAudit: "Auditoría operativa",
     queue: "Cola en vivo",
     incidentReports: "Informe de incidentes · Juegos tradicionales",
   };
   const navigateTo = (target: PortalView) => {
+    if (offlineAuditMode && target !== "audit") return;
+    if (standaloneFieldAudit && target !== "audit") { window.location.assign("/"); return; }
     if(target === "storage" && !isAdministrator) return;
     // Entrar desde el menú principal es navegación normal, no una solicitud
     // para abrir el último ticket visto desde una notificación u operación.
@@ -1215,7 +1415,7 @@ export default function App() {
     navigateTo("tickets");
   };
   const openDepartmentSection = (section: DepartmentSidebarSection) => {
-    if (!selectedSupportDepartment) return;
+    if (!selectedSupportDepartment || section==="forms"&&!canViewForms) return;
     if (section === "agencies" && selectedSupportDepartment !== "TECHNOLOGY") return;
     setSupportNavigation(null);
     setDepartmentEntry({
@@ -1235,7 +1435,28 @@ export default function App() {
   };
 
   const homeModules = ([
-    canOpenTicketWorkspace && {
+    canOpenReceptionRegister && {
+      id: "reception-register",
+      title: "Registro de Recepción",
+      description: "Visitantes, eventos y actividades.",
+      icon: ClipboardCheck,
+      onSelect: () => navigateTo("receptionRegister"),
+    },
+    canOpenReceptionRegister && {
+      id: "service-turns",
+      title: "Turnos de atención",
+      description: "Emite, imprime y llama turnos por ventanilla.",
+      icon: Ticket,
+      onSelect: () => navigateTo("serviceTurns"),
+    },
+    canResolveTicketsOffline(session) && {
+      id: "offline-tickets",
+      title: "Mis tickets sin conexión",
+      description: "Guarda soluciones y evidencias cuando no hay señal.",
+      icon: LifeBuoy,
+      onSelect: () => window.location.assign("/tickets-sin-conexion/"),
+    },
+    canOpenTicketWorkspace && canViewSupportInHome && {
       id: "support",
       title: "Soporte",
       description: "Tickets, incidencias y seguimiento.",
@@ -1244,11 +1465,18 @@ export default function App() {
     },
     canViewIncidentReports && {
       id: "forms",
-      title: "Formularios administrativos",
-      description: "Solicitudes, registros y autorizaciones.",
+      title: isSupervisor ? "Informes de incidentes" : "Formularios administrativos",
+      description: isSupervisor ? "Crea informes de incidentes y consulta su estado." : "Solicitudes, registros y autorizaciones.",
       icon: FileSignature,
       accent: "violet" as const,
       onSelect: () => navigateTo("incidentReports"),
+    },
+    canLookupContracts && {
+      id: "contracts",
+      title: "Consulta de contratos",
+      description: "Busca formularios y consulta su etapa.",
+      icon: FileSignature,
+      onSelect: () => navigateTo("contractLookup"),
     },
     canOpenWarehouse && {
       id: "warehouse",
@@ -1263,6 +1491,19 @@ export default function App() {
       description: "Órdenes de trabajo, servicios y mantenimientos.",
       icon: Settings,
       onSelect: () => navigateTo("workshop"),
+    },
+    (isAdministrator || session.supportDepartment==="TECHNOLOGY") && session.permissions.canManageAgencies && {
+      id: "agency-directory",
+      title: "Actualizar agencias",
+      description: "Edita y exporta el directorio.",
+      icon: MapPin,
+      onSelect: () => {
+        setSelectedSupportDepartment("TECHNOLOGY");
+        setSupportNavigation(null);
+        setDepartmentEntry({key:Date.now(),department:"TECHNOLOGY",section:"agencies"});
+        setView("tickets");
+        setSidebarOpen(false);
+      },
     },
     (isAdministrator || session.permissions.canViewDashboard) && {
       id: "reports",
@@ -1286,14 +1527,14 @@ export default function App() {
       icon: ClipboardCheck,
       onSelect: () => navigateTo("audit"),
     },
-    usesAdministrativeSidebar && {
+    usesAdministrativeSidebar && canViewForms && {
       id: "administration",
       title: "Administración",
       description: "Recepción documental y gestión departamental.",
       icon: Building2,
       onSelect: () => navigateTo("reception"),
     },
-    {
+    (isAdministrator || session.permissions.canView) && {
       id: "locations",
       title: "Ubicaciones de agencias",
       description: "Directorio territorial, mapas y coordenadas.",
@@ -1314,7 +1555,7 @@ export default function App() {
       icon: Monitor,
       onSelect: () => navigateTo("warehouseQueue"),
     },
-    scopedManager && !usesAdministrativeSidebar && {
+    scopedManager && !usesAdministrativeSidebar && canViewForms && {
       id: "manager-files",
       title: "Archivos y comunicaciones",
       description: "Documentos institucionales del departamento.",
@@ -1336,14 +1577,49 @@ export default function App() {
       icon: Monitor,
       onSelect: () => navigateTo(scopedManager ? "managerQueue" : "queue"),
     },
-    isSupervisor && {
-      id: "reception",
-      title: "Recepción virtual",
-      description: "Solicitudes administrativas y recepción documental.",
-      icon: FileSignature,
-      onSelect: () => navigateTo("reception"),
+    isSupervisor && canRequestWarehouse && {
+      id: "warehouse-requests",
+      title: "Solicitudes a Almacén",
+      description: "Crea solicitudes de equipos y consulta su estado.",
+      icon: Warehouse,
+      onSelect: () => navigateTo("warehouseRequests"),
     },
   ] as Array<PortalHomeModule | false | undefined>).filter((item): item is PortalHomeModule => Boolean(item));
+  const canOpenControlPanel = homeModules.some(({id}) =>
+    ["support", "locations", "agency-directory"].includes(id) ||
+    canViewForms && ["warehouse", "warehouse-control", "warehouse-requests"].includes(id));
+  const quickAccessModules = canOpenControlPanel ? [{
+    id: "control-panel", title: "Panel de control", description: "Consulta las estadísticas de la operación.",
+    icon: BarChart3, onSelect: () => navigateTo("controlPanel"),
+  }, ...homeModules] : homeModules;
+  const mobileMainViews: Record<string, PortalView[]> = {
+    "reception-register": ["receptionRegister"], "service-turns": ["serviceTurns"], support: ["tickets", "managerSupport"], audit: ["audit"],
+    warehouse: ["warehouse"], "warehouse-control": ["warehouseQueue"], "warehouse-requests": ["warehouseRequests"],
+    forms: ["incidentReports", "reception"], workshop: ["workshop"], reception: ["reception"], contracts: ["contractLookup"],
+    "control-panel": ["controlPanel"], reports: ["executiveReports", "dashboard"], locations: ["locations"], users: ["users"],
+    storage: ["storage"], "operational-audit": ["systemAudit", "managerAudit"], "live-queue": ["queue", "managerQueue"],
+    files: ["managerFiles"], "manager-files": ["managerFiles"],
+  };
+  const keepsPreviousMobileMenu = isSupervisor || isPersonalTechnician;
+  const previousMobilePrimary = keepsPreviousMobileMenu
+    ? ["support", "audit", "warehouse", "forms", "workshop", "reception", "control-panel"]
+      .map(id => quickAccessModules.find(module => module.id === id)).find(Boolean)
+    : undefined;
+  const previousMobileLabels: Record<string, string> = {
+    support: isSupervisor ? "Mis tickets" : "Soporte", audit: "Auditoría", warehouse: "Almacén", forms: "Formularios",
+    workshop: "Taller", reception: "Solicitudes", "control-panel": "Panel",
+  };
+  const toggleMobileDirectory = () => {
+    if (sidebarOpen) { setSidebarOpen(false); return; }
+    const panel = document.getElementById("portal-sidebar");
+    if (!panel) return;
+    panel.dataset.mobileSheet = "directory";
+    setSidebarOpen(true);
+    requestAnimationFrame(() => {
+      panel.querySelector(".sidebar-nav")?.scrollTo({ top: 0 });
+      panel.querySelector<HTMLButtonElement>(".sidebar-mobile-close")?.focus();
+    });
+  };
 
   const searchModules = homeModules.filter((module) =>
     `${module.title} ${module.description}`.toLocaleLowerCase("es").includes(portalSearch.trim().toLocaleLowerCase("es")),
@@ -1358,7 +1634,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app-shell office-shell sidebar-layout portal-card-navigation${sidebarCollapsed ? " sidebar-collapsed" : ""}${['Administrative','Department'].includes(session.role)||selectedSupportDepartment?' sidebar-only-navigation':''}`}>
+    <div className={`app-shell office-shell sidebar-layout portal-card-navigation${sidebarCollapsed ? " sidebar-collapsed" : ""}${['Administrative','Department'].includes(session.role)||selectedSupportDepartment?' sidebar-only-navigation':''}${offlineAuditMode||standaloneFieldAudit?' offline-field-audit':''}`}>
       <aside id="portal-sidebar" className={`portal-sidebar${sidebarOpen ? " open" : ""}`} aria-label="Menú principal">
         <div className="sidebar-brand">
           <img src="/loto-real-logo-transparent.png" alt="Loto Real" />
@@ -1366,27 +1642,37 @@ export default function App() {
             <strong>Grupo Tejeda</strong>
             <small>Oficina virtual</small>
           </span>
+          <button type="button" className="mobile-directory-edit" aria-haspopup="dialog" aria-controls="mobile-shortcuts"
+            onClick={() => document.querySelector<HTMLDialogElement>("#mobile-shortcuts")?.showModal()}>Editar barra</button>
           <button type="button" className="sidebar-mobile-close" onClick={() => setSidebarOpen(false)} aria-label="Cerrar menú"><X /></button>
         </div>
         <nav className="sidebar-nav">
+          <details id="mobile-settings-links" className="mobile-settings-links">
+            <summary><Settings/><span>Configuración</span></summary>
+            <div>
+              {!departmentalPrincipal&&session.permissions.canViewDashboard&&<button type="button" aria-current={view==="dashboard"?"page":undefined} onClick={()=>navigateTo("dashboard")}><BarChart3/><span>Mi panel</span></button>}
+              <button type="button" aria-current={view==="locations"?"page":undefined} onClick={()=>navigateTo("locations")}><MapPin/><span>Ubicaciones de agencias</span></button>
+              {isAdministrator&&<button type="button" aria-current={view==="executiveReports"?"page":undefined} onClick={()=>navigateTo("executiveReports")}><BarChart3/><span>Reportes ejecutivos</span></button>}
+              {isAdministrator&&session.permissions.canManageUsers&&<button type="button" aria-current={view==="users"?"page":undefined} onClick={()=>navigateTo("users")}><ShieldCheck/><span>Usuarios y permisos</span></button>}
+              {isAdministrator&&<button type="button" aria-current={view==="storage"?"page":undefined} onClick={()=>navigateTo("storage")}><FolderOpen/><span>Almacenamiento</span></button>}
+            </div>
+          </details>
+          <span className="sidebar-section-label">General</span>
           <button type="button" className={view === "home" ? "active" : ""} aria-current={view === "home" ? "page" : undefined} onClick={() => navigateTo("home")} title="Inicio"><Home/><span>Inicio</span></button>
-          <button type="button" className={view === 'locations' ? 'active' : ''} aria-current={view === 'locations' ? 'page' : undefined} onClick={()=>navigateTo('locations')}><MapPin/><span>Ubicaciones de agencias</span></button>
-          {scopedManager&&!usesAdministrativeSidebar&&<><span className="sidebar-section-label">Gerencia · {managerDepartmentName}</span>{([['managerSupport','Soporte',LifeBuoy],['managerFiles','Archivos y comunicaciones',FolderOpen],['managerQueue','Cola en vivo',Monitor],['managerAudit','Auditoría operativa',ScrollText]] as const).map(([target,label,Icon])=><button key={target} className={view===target?'active':''} onClick={()=>navigateTo(target)}><Icon/><span>{label}</span></button>)}</>}
-          {isAdministrator && <button type="button" className={view === "storage" ? "active" : ""} aria-current={view === "storage" ? "page" : undefined} onClick={() => navigateTo("storage")}><FolderOpen/><span>Almacenamiento</span></button>}
-          {isAdministrator&&session.permissions.canManageUsers&&<button type="button" className={view==='users'?'active':''} aria-current={view==='users'?'page':undefined} onClick={()=>navigateTo('users')}><ShieldCheck/><span>Usuarios y permisos</span></button>}
-          {isAdministrator&&<button type="button" className={view==='executiveReports'?'active':''} aria-current={view==='executiveReports'?'page':undefined} onClick={()=>navigateTo('executiveReports')}><BarChart3/><span>Reportes ejecutivos</span></button>}
-          <span className="sidebar-section-label">Principal</span>
-          {!departmentalPrincipal&&(session.permissions.canAudit || session.permissions.canViewFieldAudits) && (
-            <button type="button" className={view === "audit" ? "active" : ""} aria-current={view === "audit" ? "page" : undefined} onClick={() => navigateTo("audit")} title="Auditoría de campo">
-              <ClipboardCheck /><span>Auditoría de campo</span>
-            </button>
-          )}
+          {canOpenControlPanel && <button type="button" className={view === "controlPanel" ? "active" : ""} aria-current={view === "controlPanel" ? "page" : undefined} onClick={() => navigateTo("controlPanel")}><BarChart3/><span>Panel de control</span></button>}
           {!departmentalPrincipal&&session.permissions.canViewDashboard && (
-            <button type="button" className={view === "dashboard" ? "active" : ""} aria-current={view === "dashboard" ? "page" : undefined} onClick={() => navigateTo("dashboard")} title="Mi panel">
+            <button type="button" data-mobile-preference="" className={view === "dashboard" ? "active" : ""} aria-current={view === "dashboard" ? "page" : undefined} onClick={() => navigateTo("dashboard")} title="Mi panel">
               <BarChart3 /><span>Mi panel</span>
             </button>
           )}
-          {(isAdministrator || isSupervisor || isMaintenanceOperator || isDepartmentManager || technologyQueueTeam) && <span className="sidebar-section-label">Organización</span>}
+          {isAdministrator&&<button type="button" data-mobile-preference="" className={view==='executiveReports'?'active':''} aria-current={view==='executiveReports'?'page':undefined} onClick={()=>navigateTo('executiveReports')}><BarChart3/><span>Reportes ejecutivos</span></button>}
+          {scopedManager&&!usesAdministrativeSidebar&&<><span className="sidebar-section-label">Gerencia · {managerDepartmentName}</span>{([['managerSupport','Soporte',LifeBuoy],['managerFiles','Archivos y comunicaciones',FolderOpen],['managerQueue','Cola en vivo',Monitor],['managerAudit','Auditoría operativa',ScrollText]] as const).map(([target,label,Icon])=><button key={target} className={view===target?'active':''} onClick={()=>navigateTo(target)}><Icon/><span>{label}</span></button>)}</>}
+          {(canOpenWarehouseQueue || canOpenWorkshop || canOpenTicketWorkspace || session.role === "Department" || canOpenLiveQueue) && <span className="sidebar-section-label">Operaciones</span>}
+          {!isPersonalTechnician && !isSupervisor && !isMaintenanceOperator && session.role !== "Department" && session.role !== "Administrative" && session.permissions.canViewSupportDashboard && (
+            <button type="button" className={view === "tickets" && !selectedSupportDepartment ? "active" : ""} aria-current={view === "tickets" && !selectedSupportDepartment ? "page" : undefined} onClick={openDepartments} title="Departamentos">
+              <Building2 /><span>Departamentos</span>
+            </button>
+          )}
           {canOpenWarehouseQueue && <>
             <button type="button" className={view === "warehouse" ? "active" : ""} aria-current={view === "warehouse" ? "page" : undefined} onClick={() => navigateTo("warehouse")} title="Almacén central">
               <Warehouse/><span>Almacén central</span>
@@ -1396,11 +1682,6 @@ export default function App() {
               <i className="sidebar-live-dot" aria-label="Actualización automática activa" />
             </button>
           </>}
-          {!isPersonalTechnician && !isSupervisor && !isMaintenanceOperator && session.role !== "Department" && session.role !== "Administrative" && session.permissions.canViewSupportDashboard && (
-            <button type="button" className={view === "tickets" && !selectedSupportDepartment ? "active" : ""} aria-current={view === "tickets" && !selectedSupportDepartment ? "page" : undefined} onClick={openDepartments} title="Departamentos">
-              <Building2 /><span>Departamentos</span>
-            </button>
-          )}
           {canOpenWorkshop&&<button type="button" className={view==="workshop"?"active":""} onClick={()=>navigateTo("workshop")} title="Taller"><Warehouse/><span>Taller</span></button>}
           {isWarehouseOperator&&<><button type="button" className={view==="createTicket"?"active":""} onClick={()=>navigateTo("createTicket")} title="Crear ticket"><LifeBuoy/><span>Crear ticket</span></button><button type="button" className={view==="tickets"?"active":""} onClick={()=>navigateTo("tickets")} title="Soporte de Almacén"><LifeBuoy/><span>Soporte de Almacén</span></button></>}
           {isPersonalTechnician && session.permissions.canViewSupportDashboard && (
@@ -1412,24 +1693,27 @@ export default function App() {
           {session.role === "Department" && !usesAdministrativeSidebar && !isPersonalTechnician && <>
             <button type="button" className={view === "createTicket" ? "active" : ""} aria-current={view === "createTicket" ? "page" : undefined} onClick={() => navigateTo("createTicket")}><LifeBuoy/><span>Soporte</span></button>
             {session.permissions.canViewSupportDashboard && <button className={view === "tickets" ? "active" : ""} onClick={() => {setDepartmentEntry(null);navigateTo("tickets");}}><LifeBuoy/><span>Mis tickets</span></button>}
-            <DepartmentDocumentNavigation section={view==="managerFiles"?departmentDocumentSection:null} onSelect={section=>{setDepartmentDocumentSection(section);navigateTo("managerFiles")}} canWorkshop={managerDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/>
+            <DepartmentDocumentNavigation canViewForms={canViewForms} section={view==="managerFiles"?departmentDocumentSection:null} onSelect={section=>{setDepartmentDocumentSection(section);navigateTo("managerFiles")}} canWorkshop={managerDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/>
           </>}
-          {usesAdministrativeSidebar && <AdministrativeNavigation section={view==="reception"?administrativeSection:null} canSupport={session.permissions.canCreateTickets} canAudit={Boolean(session.permissions.canManageDepartment)||session.email.toLowerCase().replace("@grupotejeda.local","")==="emma.mendoza"} canInventory={Boolean(session.permissions.canManageDepartment&&session.permissions.canManageAdministrativeAssets)} onSelect={section=>{setAdministrativeSection(section);navigateTo("reception")}}/>}
-          {isAdministrator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")} title="Todos los formularios administrativos"><FileSignature/><span>Formularios administrativos</span></button>}
-          {!isAdministrator&&!isSupervisor&&incidentOperator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")} title="Todos los informes de incidentes creados por supervisores"><FileText/><span>Informes de incidentes</span></button>}
           {isSupervisor && (
             <>
               <button type="button" className={view === "tickets" ? "active" : ""} aria-current={view === "tickets" ? "page" : undefined} onClick={() => { navigateTo("tickets"); setSupervisorTicketInboxRequest((current) => current + 1); }} title="Mis tickets">
                 <LifeBuoy /><span>Mis tickets</span>
                 {unreadTicketNotifications > 0 && <em>{unreadTicketNotifications > 99 ? "99+" : unreadTicketNotifications}</em>}
               </button>
-              <button type="button" className={view === "reception" ? "active" : ""} aria-current={view === "reception" ? "page" : undefined} onClick={() => navigateTo("reception")} title="Recepción virtual">
-                <FileSignature /><span>Recepción virtual</span>
+              <button type="button" className={view === "warehouseRequests" ? "active" : ""} aria-current={view === "warehouseRequests" ? "page" : undefined} onClick={() => navigateTo("warehouseRequests")}>
+                <Warehouse /><span>Solicitudes a Almacén</span>
               </button>
-              <button type="button" className={view === "incidentReports" ? "active" : ""} aria-current={view === "incidentReports" ? "page" : undefined} onClick={() => navigateTo("incidentReports")} title="Informes de incidentes">
+              <button hidden={!canViewForms} type="button" className={view === "incidentReports" ? "active" : ""} aria-current={view === "incidentReports" ? "page" : undefined} onClick={() => navigateTo("incidentReports")} title="Informes de incidentes">
                 <FileText /><span>Informes de incidentes</span>
               </button>
             </>
+          )}
+          {canOpenLiveQueue && (isAdministrator || selectedSupportDepartment || session.supportDepartment) && (
+            <button type="button" className={view === "queue" || view === "managerQueue" ? "active" : ""} aria-current={view === "queue" || view === "managerQueue" ? "page" : undefined} onClick={() => navigateTo(usesAdministrativeSidebar && scopedManager ? "managerQueue" : "queue")} title="Cola en vivo">
+              <Monitor /><span>Cola en vivo</span>
+              <i className="sidebar-live-dot" aria-label="Actualización automática activa" />
+            </button>
           )}
           {selectedSupportDepartment && !usesAdministrativeSidebar && !isPersonalTechnician && !isSupervisor && (
             <>
@@ -1438,7 +1722,7 @@ export default function App() {
                 <LifeBuoy /><span>Soporte</span>
                 {unreadTicketNotifications > 0 && <em>{unreadTicketNotifications > 99 ? "99+" : unreadTicketNotifications}</em>}
               </button>
-              <DepartmentDocumentNavigation section={view==="tickets"&&departmentEntry&&["files","forms","warehouse","workshop"].includes(departmentEntry.section)?departmentEntry.section as DepartmentDocumentSection:null} onSelect={openDepartmentSection} canWorkshop={selectedSupportDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/>
+              <DepartmentDocumentNavigation canViewForms={canViewForms} section={view==="tickets"&&departmentEntry&&["files","forms","warehouse","workshop"].includes(departmentEntry.section)?departmentEntry.section as DepartmentDocumentSection:null} onSelect={openDepartmentSection} canWorkshop={selectedSupportDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/>
               {(session.supportTeam!=="CALL_CENTER"||session.permissions.canViewAgencyTransitions)&&<button type="button" className={view === "tickets" && departmentEntry?.section === "transitions" ? "active" : ""} onClick={() => openDepartmentSection("transitions")} title="Agencias en construcción">
                 <Building2 /><span>Agencias en construcción</span>
               </button>}
@@ -1447,17 +1731,28 @@ export default function App() {
               </button>}
             </>
           )}
+          {(usesAdministrativeSidebar || canLookupContracts || canViewForms && (isAdministrator || incidentOperator && !isSupervisor)) && <span className="sidebar-section-label">Documentos</span>}
+          {usesAdministrativeSidebar && <AdministrativeNavigation canViewForms={canViewForms} section={view==="reception"?administrativeSection:null} canSupport={session.permissions.canCreateTickets} canAudit={Boolean(session.permissions.canManageDepartment)||session.email.toLowerCase().replace("@grupotejeda.local","")==="emma.mendoza"} canInventory={Boolean(session.permissions.canManageDepartment&&session.permissions.canManageAdministrativeAssets)} onSelect={section=>{setAdministrativeSection(section);navigateTo("reception")}}/>}
+          {canViewForms&&isAdministrator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")} title="Todos los formularios administrativos"><FileSignature/><span>Formularios administrativos</span></button>}
+          {canOpenReceptionRegister&&<button type="button" className={view==="receptionRegister"?"active":""} aria-current={view==="receptionRegister"?"page":undefined} onClick={()=>navigateTo("receptionRegister")}><ClipboardCheck/><span>Registro de Recepción</span></button>}
+          {canOpenReceptionRegister&&<button type="button" className={view==="serviceTurns"?"active":""} aria-current={view==="serviceTurns"?"page":undefined} onClick={()=>navigateTo("serviceTurns")}><Ticket/><span>Turnos de atención</span></button>}
+          {canLookupContracts&&<button type="button" title="Consulta de contratos" className={view==="contractLookup"?"active":""} aria-current={view==="contractLookup"?"page":undefined} onClick={()=>navigateTo("contractLookup")}><Search/><span>Consulta de contratos</span></button>}
+          {canViewForms&&!isAdministrator&&!isSupervisor&&incidentOperator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")} title="Todos los informes de incidentes creados por supervisores"><FileText/><span>Informes de incidentes</span></button>}
+          {(!departmentalPrincipal && (session.permissions.canAudit || session.permissions.canViewFieldAudits) || !usesAdministrativeSidebar && (isAdministrator && session.permissions.canManageAudits || session.permissions.canManageDepartment)) && <span className="sidebar-section-label">Auditoría</span>}
+          {!departmentalPrincipal&&(session.permissions.canAudit || session.permissions.canViewFieldAudits) && (
+            <button type="button" className={view === "audit" ? "active" : ""} aria-current={view === "audit" ? "page" : undefined} onClick={() => navigateTo("audit")} title="Auditoría de campo">
+              <ClipboardCheck /><span>Auditoría de campo</span>
+            </button>
+          )}
           {!usesAdministrativeSidebar && (isAdministrator && session.permissions.canManageAudits || session.permissions.canManageDepartment) && (
             <button type="button" className={view === "systemAudit" ? "active" : ""} aria-current={view === "systemAudit" ? "page" : undefined} onClick={() => navigateTo("systemAudit")} title="Auditoría operativa">
               <ScrollText /><span>Auditoría operativa</span>
             </button>
           )}
-          {canOpenLiveQueue && (isAdministrator || selectedSupportDepartment || session.supportDepartment) && (
-            <button type="button" className={view === "queue" || view === "managerQueue" ? "active" : ""} aria-current={view === "queue" || view === "managerQueue" ? "page" : undefined} onClick={() => navigateTo(usesAdministrativeSidebar && scopedManager ? "managerQueue" : "queue")} title="Cola en vivo">
-              <Monitor /><span>Cola en vivo</span>
-              <i className="sidebar-live-dot" aria-label="Actualización automática activa" />
-            </button>
-          )}
+          <span className="sidebar-section-label">Configuración</span>
+          <button type="button" data-mobile-preference="" className={view === 'locations' ? 'active' : ''} aria-current={view === 'locations' ? 'page' : undefined} onClick={()=>navigateTo('locations')}><MapPin/><span>Ubicaciones de agencias</span></button>
+          {isAdministrator&&session.permissions.canManageUsers&&<button type="button" data-mobile-preference="" className={view==='users'?'active':''} aria-current={view==='users'?'page':undefined} onClick={()=>navigateTo('users')}><ShieldCheck/><span>Usuarios y permisos</span></button>}
+          {isAdministrator && <button type="button" data-mobile-preference="" className={view === "storage" ? "active" : ""} aria-current={view === "storage" ? "page" : undefined} onClick={() => navigateTo("storage")}><FolderOpen/><span>Almacenamiento</span></button>}
         </nav>
       </aside>
       {sidebarOpen && <button type="button" className="sidebar-overlay" onClick={() => setSidebarOpen(false)} aria-label="Cerrar menú lateral" />}
@@ -1469,6 +1764,7 @@ export default function App() {
             {sidebarCollapsed ? <ChevronRight /> : <ChevronLeft />}
           </button>
           <div className="topbar-view-context">
+            <button className="mobile-header-brand portal-home-brand-button" type="button" aria-label="Ir al inicio" onClick={()=>navigateTo("home")}><img src="/loto-real-logo-transparent.png" alt="Loto Real"/><strong>Grupo Tejeda</strong></button>
             <button type="button" className="portal-header-home" onClick={() => navigateTo("home")} aria-label="Ir al inicio">
               <img src="/loto-real-logo-transparent.png" alt="" />
             </button>
@@ -1527,10 +1823,15 @@ export default function App() {
             </div>
           </div>
           {!['Administrative','Department'].includes(session.role)&&!selectedSupportDepartment&&(          <nav className={`main-nav mobile-main-nav ${isSupervisor||session.role==='Administrative'?'requester-mobile-nav':''}`} aria-label="Secciones principales en móvil">
-            <button type="button" className={view === 'locations' ? 'active' : ''} aria-current={view === 'locations' ? 'page' : undefined} onClick={()=>navigateTo('locations')}><MapPin/><span>Ubicaciones</span></button>
-            {isAdministrator && <button type="button" className={view === "storage" ? "active" : ""} aria-current={view === "storage" ? "page" : undefined} onClick={() => navigateTo("storage")}><FolderOpen/><span>Almacenamiento</span></button>}
-          {isAdministrator&&session.permissions.canManageUsers&&<button className={view==='users'?'active':''} onClick={()=>navigateTo('users')}><ShieldCheck/><span>Usuarios y permisos</span></button>}
-            {isAdministrator&&<button className={view==='executiveReports'?'active':''} onClick={()=>navigateTo('executiveReports')}><BarChart3/><span>Reportes</span></button>}
+            <button type="button" className="mobile-settings-shortcut" aria-controls="mobile-settings-links" onClick={()=>{
+              setSidebarOpen(true);
+              const group=document.getElementById("mobile-settings-links");
+              if(group instanceof HTMLDetailsElement){group.open=true;requestAnimationFrame(()=>group.querySelector("summary")?.focus());}
+            }}><Settings/><span>Configuración</span></button>
+            <button type="button" data-mobile-preference="" className={view === 'locations' ? 'active' : ''} aria-current={view === 'locations' ? 'page' : undefined} onClick={()=>navigateTo('locations')}><MapPin/><span>Ubicaciones</span></button>
+            {isAdministrator && <button type="button" data-mobile-preference="" className={view === "storage" ? "active" : ""} aria-current={view === "storage" ? "page" : undefined} onClick={() => navigateTo("storage")}><FolderOpen/><span>Almacenamiento</span></button>}
+          {isAdministrator&&session.permissions.canManageUsers&&<button data-mobile-preference="" className={view==='users'?'active':''} onClick={()=>navigateTo('users')}><ShieldCheck/><span>Usuarios y permisos</span></button>}
+            {isAdministrator&&<button data-mobile-preference="" className={view==='executiveReports'?'active':''} onClick={()=>navigateTo('executiveReports')}><BarChart3/><span>Reportes</span></button>}
             {scopedManager&&!usesAdministrativeSidebar&&<>{([['managerSupport','Soporte',LifeBuoy],['managerFiles','Archivos y comunicaciones',FolderOpen],['managerQueue','Cola en vivo',Monitor],['managerAudit','Auditoría operativa',ScrollText]] as const).map(([target,label,Icon])=><button key={target} className={view===target?'active':''} onClick={()=>navigateTo(target)}><Icon/><span>{label}</span></button>)}</>}
             {!departmentalPrincipal&&(session.permissions.canAudit || session.permissions.canViewFieldAudits) && (
               <button type="button" className={view === "audit" ? "active" : ""} aria-current={view === "audit" ? "page" : undefined} onClick={() => navigateTo("audit")}>
@@ -1538,7 +1839,7 @@ export default function App() {
               </button>
             )}
             {!departmentalPrincipal&&session.permissions.canViewDashboard && (
-              <button type="button" className={view === "dashboard" ? "active" : ""} aria-current={view === "dashboard" ? "page" : undefined} onClick={() => navigateTo("dashboard")}>
+              <button type="button" data-mobile-preference="" className={view === "dashboard" ? "active" : ""} aria-current={view === "dashboard" ? "page" : undefined} onClick={() => navigateTo("dashboard")}>
                 <BarChart3 /><span>Mi panel</span>
               </button>
             )}
@@ -1552,22 +1853,23 @@ export default function App() {
               </button>
             )}
             {isWarehouseOperator&&<><button type="button" className={view==='createTicket'?'active':''} aria-current={view==='createTicket'?'page':undefined} onClick={()=>navigateTo('createTicket')}><LifeBuoy/><span>Crear ticket</span></button><button type="button" className={view==='tickets'?'active':''} aria-current={view==='tickets'?'page':undefined} onClick={()=>navigateTo('tickets')}><LifeBuoy/><span>Soporte de Almacén</span></button></>}
-            {session.role==='Department'&&!usesAdministrativeSidebar&&!isPersonalTechnician&&<><button type="button" className={view==='createTicket'?'active':''} aria-current={view==='createTicket'?'page':undefined} onClick={()=>navigateTo('createTicket')}><LifeBuoy/><span>Crear ticket</span></button>{session.permissions.canViewSupportDashboard&&<button type="button" className={view==='tickets'?'active':''} aria-current={view==='tickets'?'page':undefined} onClick={()=>{setDepartmentEntry(null);navigateTo('tickets')}}><LifeBuoy/><span>Mis tickets</span></button>}<DepartmentDocumentNavigation section={view==="managerFiles"?departmentDocumentSection:null} onSelect={section=>{setDepartmentDocumentSection(section);navigateTo("managerFiles")}} canWorkshop={managerDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/></>}
+            {session.role==='Department'&&!usesAdministrativeSidebar&&!isPersonalTechnician&&<><button type="button" className={view==='createTicket'?'active':''} aria-current={view==='createTicket'?'page':undefined} onClick={()=>navigateTo('createTicket')}><LifeBuoy/><span>Crear ticket</span></button>{session.permissions.canViewSupportDashboard&&<button type="button" className={view==='tickets'?'active':''} aria-current={view==='tickets'?'page':undefined} onClick={()=>{setDepartmentEntry(null);navigateTo('tickets')}}><LifeBuoy/><span>Mis tickets</span></button>}<DepartmentDocumentNavigation canViewForms={canViewForms} section={view==="managerFiles"?departmentDocumentSection:null} onSelect={section=>{setDepartmentDocumentSection(section);navigateTo("managerFiles")}} canWorkshop={managerDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/></>}
             {selectedSupportDepartment&&!usesAdministrativeSidebar&&!isPersonalTechnician&&!isSupervisor&&<>
               <button type="button" className={view==='tickets'&&(!departmentEntry||departmentEntry.section==='support')?'active':''} aria-current={view==='tickets'&&(!departmentEntry||departmentEntry.section==='support')?'page':undefined} onClick={()=>openDepartmentSection('support')}><LifeBuoy/><span>Soporte</span></button>
-              <DepartmentDocumentNavigation section={view==="tickets"&&departmentEntry&&["files","forms","warehouse","workshop"].includes(departmentEntry.section)?departmentEntry.section as DepartmentDocumentSection:null} onSelect={openDepartmentSection} canWorkshop={selectedSupportDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/>
+              <DepartmentDocumentNavigation canViewForms={canViewForms} section={view==="tickets"&&departmentEntry&&["files","forms","warehouse","workshop"].includes(departmentEntry.section)?departmentEntry.section as DepartmentDocumentSection:null} onSelect={openDepartmentSection} canWorkshop={selectedSupportDepartment!=="ADMINISTRATIVE"&&Boolean(session.permissions.canViewWorkshop&&session.permissions.canCreateMaintenanceMovements)}/>
               <button type="button" className={view==='tickets'&&departmentEntry?.section==='transitions'?'active':''} aria-current={view==='tickets'&&departmentEntry?.section==='transitions'?'page':undefined} onClick={()=>openDepartmentSection('transitions')}><Building2/><span>Agencias en construcción</span></button>
               {selectedSupportDepartment==='TECHNOLOGY'&&session.permissions.canManageAgencies&&<button type="button" className={view==='tickets'&&departmentEntry?.section==='agencies'?'active':''} aria-current={view==='tickets'&&departmentEntry?.section==='agencies'?'page':undefined} onClick={()=>openDepartmentSection('agencies')}><MapPin/><span>Actualizar agencias</span></button>}
             </>}
-            {usesAdministrativeSidebar && <AdministrativeNavigation section={view==="reception"?administrativeSection:null} canSupport={session.permissions.canCreateTickets} canAudit={Boolean(session.permissions.canManageDepartment)||session.email.toLowerCase().replace("@grupotejeda.local","")==="emma.mendoza"} canInventory={Boolean(session.permissions.canManageDepartment&&session.permissions.canManageAdministrativeAssets)} onSelect={section=>{setAdministrativeSection(section);navigateTo("reception")}}/>}
-            {isAdministrator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")}><FileSignature/><span>Formularios</span></button>}
-            {!isAdministrator&&!isSupervisor&&incidentOperator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")} title="Todos los informes de incidentes creados por supervisores"><FileText/><span>Incidentes</span></button>}
+            {usesAdministrativeSidebar && <AdministrativeNavigation canViewForms={canViewForms} section={view==="reception"?administrativeSection:null} canSupport={session.permissions.canCreateTickets} canAudit={Boolean(session.permissions.canManageDepartment)||session.email.toLowerCase().replace("@grupotejeda.local","")==="emma.mendoza"} canInventory={Boolean(session.permissions.canManageDepartment&&session.permissions.canManageAdministrativeAssets)} onSelect={section=>{setAdministrativeSection(section);navigateTo("reception")}}/>}
+            {canLookupContracts&&<button type="button" title="Consulta de contratos" className={view==="contractLookup"?"active":""} aria-current={view==="contractLookup"?"page":undefined} onClick={()=>navigateTo("contractLookup")}><Search/><span>Consulta de contratos</span></button>}
+            {canViewForms&&isAdministrator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")}><FileSignature/><span>Formularios</span></button>}
+            {canViewForms&&!isAdministrator&&!isSupervisor&&incidentOperator&&<button type="button" className={view==="incidentReports"?"active":""} aria-current={view==="incidentReports"?"page":undefined} onClick={()=>navigateTo("incidentReports")} title="Todos los informes de incidentes creados por supervisores"><FileText/><span>Incidentes</span></button>}
             {isSupervisor && (
               <>
-                <button type="button" className={view === "reception" ? "active" : ""} aria-current={view === "reception" ? "page" : undefined} onClick={() => navigateTo("reception")}>
-                  <FileSignature /><span>Recepción</span>
+                <button type="button" className={view === "warehouseRequests" ? "active" : ""} aria-current={view === "warehouseRequests" ? "page" : undefined} onClick={() => navigateTo("warehouseRequests")}>
+                  <Warehouse /><span>Solicitudes a Almacén</span>
                 </button>
-                <button type="button" className={view === "incidentReports" ? "active" : ""} aria-current={view === "incidentReports" ? "page" : undefined} onClick={() => navigateTo("incidentReports")}>
+                <button hidden={!canViewForms} type="button" className={view === "incidentReports" ? "active" : ""} aria-current={view === "incidentReports" ? "page" : undefined} onClick={() => navigateTo("incidentReports")}>
                   <FileText /><span>Incidentes</span>
                 </button>
               </>
@@ -1588,6 +1890,9 @@ export default function App() {
       <main
         className={`workspace${reportAgencyOpen ? " incident-report-workspace" : ""}`}
       >
+        {session.role !== "Administrator" && <Suspense fallback={null}>
+          <TicketWorkAlerts session={session} fetcher={fetch} onOpen={openTicketFromOperations} paused={reportAgencyOpen} />
+        </Suspense>}
         {session.mustChangePassword ? (
           <section className="portal-session-loading" role="status">
             <KeyRound />
@@ -1595,12 +1900,20 @@ export default function App() {
             <span>Guarda una contraseña personal en la ventana abierta para activar todas las funciones y notificaciones.</span>
           </section>
         ) : view === "home" ? (
-          <PortalHome
-            displayName={session.displayName}
+          <PortalHome modules={quickAccessModules}/>
+        ) : view === "controlPanel" && canOpenControlPanel ? (
+          <PortalControlPanel
             modules={homeModules}
-            unreadTickets={unreadTicketNotifications}
-            unreadMessages={unreadChatNotifications}
+            allDepartments={isAdministrator}
+            canViewFindings={isAdministrator||session.permissions.canViewSupportFindings===true}
+            canViewDocuments={canViewForms}
           />
+        ) : view === "receptionRegister" && canOpenReceptionRegister ? (
+          <Suspense fallback={<Loading/>}><ReceptionRegister /></Suspense>
+        ) : view === "serviceTurns" && canOpenReceptionRegister ? (
+          <Suspense fallback={<Loading/>}><ServiceTurns onSessionExpired={()=>expireIfUnauthorized({status:401})} /></Suspense>
+        ) : view === "contractLookup" && canLookupContracts ? (
+          <Suspense fallback={<Loading/>}><AdministrativeRequests key="contractLookup" session={session} ownerLookup/></Suspense>
         ) : view === "incidentReports" && canViewIncidentReports ? (
           <Suspense fallback={<Loading/>}><AdministrativeRequests session={session} department={isSupervisor?'SUPERVISION':isAdministrator?undefined:'CALL_CENTER'} incidentOnly={!isAdministrator}/></Suspense>
         ) : view === "locations" ? (
@@ -1646,6 +1959,8 @@ export default function App() {
           <Suspense fallback={<Loading/>}><AdministrativePortal session={session} departmentCode={managerDepartment!} section={administrativeSection} onSessionExpired={()=>expireIfUnauthorized({status:401})}/></Suspense>
         ) : session.role==='Department' && !['queue','systemAudit'].includes(view) ? (
           <Suspense fallback={<Loading/>}>{scopedManager?<ManagerDepartmentSupport name={managerDepartmentName}/>:<DepartmentWorkspace session={session} departmentCode={managerDepartment!} section={scopedManager?"files":departmentDocumentSection}/>}</Suspense>
+        ) : isSupervisor && view === "warehouseRequests" ? (
+          <Suspense fallback={<Loading />}><AdministrativePortal session={session} section="warehouse" /></Suspense>
         ) : (view === "reception" || session.role === "Administrative") && (isSupervisor || session.role === "Administrative") ? (
           <Suspense fallback={<Loading />}>
             <AdministrativePortal session={session} onSessionExpired={()=>expireIfUnauthorized({status:401})} section={session.role==="Administrative"?administrativeSection:undefined} onSectionChange={session.role==="Administrative"?setAdministrativeSection:undefined} />
@@ -1682,8 +1997,8 @@ export default function App() {
                   </span>
                   <h1>Auditoría inteligente de campo</h1>
                   <p>
-                    Selecciona una de tus bancas y comienza con fotografías que
-                    capturan ubicación, hora y dirección.
+                    {technicalAuditor ? "Selecciona una banca y registra sus evidencias." : "Selecciona una banca y toma las fotografías con su ubicación."}
+                    {auditOwner && " Las auditorías guardadas se sincronizan al volver la conexión."}
                   </p>
                 </div>
                 <span className="secure-pill">
@@ -1696,6 +2011,13 @@ export default function App() {
                 {error}
               </div>
             )}
+            {standaloneFieldAudit && !offlineAuditMode && <p><a href="/">Volver a Oficina Virtual</a></p>}
+            {auditOwner && queuedAudits.length > 0 && <section className="atlas-live-status" aria-label="Envíos de auditoría">
+              <div><strong>{queuedAudits.length} {queuedAudits.length === 1 ? 'auditoría pendiente' : 'auditorías pendientes'}</strong>
+                <ul>{queuedAudits.map(row => <li key={row.id}>{row.agency} · {row.error || 'Pendiente de sincronizar'} {row.error && <button type="button" onClick={async()=>{try{await fieldAuditStorage().retry(row.id, session.id);window.dispatchEvent(new Event('field-audit-queue-changed'));await syncFieldAudits();}catch{setError('No se pudo reintentar el envío.');}}}>Reintentar</button>}</li>)}</ul>
+              </div>
+            </section>}
+            {auditOwner && lastAuditSynced && <p className="atlas-live-status" role="status">Último envío confirmado · {lastAuditSynced.agency} · {fmtDateTime(lastAuditSynced.at)}</p>}
             {step === "group" && (
               <Panel
                 title="Selecciona tu grupo"
@@ -1828,8 +2150,11 @@ export default function App() {
                     </button>
                   )}
                   <Suspense fallback={<Loading/>}><EmployeeAuditForm
+                    key={agency.id}
                     agency={agency}
                     group={group}
+                    offlineOwnerId={auditOwner}
+                    noGps={technicalAuditor}
                     onBack={() => setStep("agency")}
                     onComplete={(data) => {
                       setResult(data);
@@ -1851,24 +2176,33 @@ export default function App() {
           </Suspense>
         )}
         {equipmentCode&&<Suspense fallback={<p>Abriendo seguimiento…</p>}><EquipmentTracking initialCode={equipmentCode!} onClose={()=>{const url=new URL(window.location.href);url.searchParams.delete("equipment");window.history.replaceState(null,"",url);setEquipmentCode(null);}}/></Suspense>}
-        <footer>© 2026 Oficina Virtual · Control seguro y confidencial · Web V528</footer>
+        <footer>© 2026 Oficina Virtual · Control seguro y confidencial · Web V574</footer>
       </main>
       </div>
-      <nav className="portal-mobile-dock" aria-label="Accesos principales">
-        <button type="button" className={view === "home" ? "active" : ""} onClick={() => navigateTo("home")}><Home/><span>Inicio</span></button>
-        {homeModules.slice(0, 5).map(({ id, title, icon: Icon, onSelect }) => (
-          <button type="button" key={id} className={
-            id === "forms" && view === "incidentReports" ||
-            id === "warehouse" && view === "warehouse" ||
-            id === "workshop" && view === "workshop" ||
-            id === "reports" && (view === "executiveReports" || view === "dashboard") ||
-            id === "users" && view === "users" ||
-            id === "support" && view === "tickets" ? "active" : ""
-          } onClick={onSelect}><Icon/><span>{title.split(" ")[0]}</span></button>
-        ))}
-      </nav>
+      {keepsPreviousMobileMenu ? <nav className="portal-mobile-dock portal-mobile-ordered" aria-label="Accesos principales">
+        <button type="button" aria-current={view === "home" ? "page" : undefined} onClick={() => navigateTo("home")}><Home/><span>Inicio</span></button>
+        {previousMobilePrimary && <button type="button"
+          aria-current={mobileMainViews[previousMobilePrimary.id]?.includes(view) ? "page" : undefined}
+          onClick={previousMobilePrimary.onSelect}>
+          <previousMobilePrimary.icon/><span>{previousMobileLabels[previousMobilePrimary.id]}</span>
+          {previousMobilePrimary.id === "support" && unreadTicketNotifications > 0 && <em className="ticket-alert-badge">
+            {unreadTicketNotifications > 99 ? "99+" : unreadTicketNotifications}
+          </em>}
+        </button>}
+        {(["more","settings"] as const).map(mode => <button key={mode} type="button" className="mobile-settings-shortcut" aria-controls="portal-sidebar" onClick={() => {
+          const panel = document.getElementById("portal-sidebar");
+          const group = document.getElementById("mobile-settings-links");
+          if (panel) { panel.dataset.mobileSheet = mode; panel.scrollTop = 0; }
+          if (group instanceof HTMLDetailsElement) group.open = mode === "settings";
+          setSidebarOpen(true);
+          requestAnimationFrame(() => (mode === "settings" ? group?.querySelector("summary") : panel?.querySelector<HTMLButtonElement>(".sidebar-mobile-close"))?.focus());
+        }}>{mode === "settings" ? <Settings/> : <LayoutGrid aria-hidden="true"/>}<span>{mode === "settings" ? "Configuración" : "Secciones"}</span></button>)}
+      </nav> : <MobileDirectMenu modules={quickAccessModules} accountId={session.id} view={view}
+        activeViews={mobileMainViews} unreadTickets={unreadTicketNotifications} directoryOpen={sidebarOpen}
+        onHome={() => navigateTo("home")} onDirectory={toggleMobileDirectory}/>}
       {pushPromptOpen&&<div className="push-permission-backdrop"><section className="push-permission-card" role="dialog" aria-modal="true" aria-label="Activar notificaciones"><BellRing/><h2>Activa las notificaciones del teléfono</h2><p>Recibe avisos de tickets y asignaciones aunque no tengas la página abierta.</p><button type="button" onClick={()=>void subscribePhonePush().catch(error=>window.alert(error.message))}>Activar notificaciones</button><button type="button" className="secondary" onClick={()=>{setPushPromptOpen(false);localStorage.setItem('push-prompt-dismissed','1');}}>Ahora no</button></section></div>}
       {isAdministrator&&adminVoiceWarehouse&&<Suspense fallback={<Loading/>}><WarehouseRequestComposer session={session} department="ADMINISTRATIVE" agencies={[]} initialVoiceBatch={adminVoiceWarehouse} autoSubmitVoice onClose={()=>setAdminVoiceWarehouse(null)} onSaved={()=>{const total=adminVoiceWarehouse.targets.length;setAdminVoiceWarehouse(null);setView('warehouse');const spoken=new SpeechSynthesisUtterance(total===1?'Listo. La solicitud a Almacén fue creada correctamente.':`Listo. Se crearon ${total} solicitudes a Almacén, una para cada agencia.`);spoken.lang='es-DO';window.speechSynthesis?.speak(spoken);window.dispatchEvent(new Event('support-live-refresh'));}}/></Suspense>}
+      {canViewForms&&!sessionMustChangePassword&&(isAdministrator||usesAdministrativeSidebar||session.role==="Department"||session.role==="HumanResources")&&<AdministrativeNotices key={session.id} sessionId={session.id}/>}
       {!!notificationToasts.length && (
         <aside className="notification-toast-stack" aria-live="assertive" aria-atomic="false" aria-label="Notificaciones nuevas en pantalla">
           {notificationToasts.map((toast) => (

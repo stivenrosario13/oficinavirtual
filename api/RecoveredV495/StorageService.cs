@@ -151,9 +151,9 @@ internal sealed class StorageService
 		};
 	}
 
-	public Task<JsonObject> WhoAmI(CancellationToken ct)
+	public Task<JsonObject> WhoAmI(CancellationToken ct, bool deferRetries = false)
 	{
-		return Send(() => new HttpRequestMessage(HttpMethod.Get, "v1/whoami"), ct);
+		return Send(() => new HttpRequestMessage(HttpMethod.Get, "v1/whoami"), ct, deferRetries);
 	}
 
 	public Task<JsonObject> Usage(CancellationToken ct)

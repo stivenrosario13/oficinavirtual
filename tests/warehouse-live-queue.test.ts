@@ -16,9 +16,9 @@ describe("cola diaria de Almacén",()=>{
     expect(warehouseRequestsInOperationalQueue(items,new Date(2026,8,22,22,1))).toEqual([]);
   });
 
-  it("separa pendientes, autorizadas y rechazadas",()=>{
+  it("separa pendientes, recibidas, autorizadas y rechazadas",()=>{
     expect(warehouseQueueStatus(request())).toBe("PENDING");
-    expect(warehouseQueueStatus(request({status:"received"}))).toBe("PENDING");
+    expect(warehouseQueueStatus(request({status:"received"}))).toBe("RECEIVED");
     expect(warehouseQueueStatus(request({status:"approved"}))).toBe("AUTHORIZED");
     expect(warehouseQueueStatus(request({status:"rejected"}))).toBe("REJECTED");
   });
@@ -27,12 +27,13 @@ describe("cola diaria de Almacén",()=>{
     expect(warehouseRequestResultForOperationalDate(request(),"2026-09-22")?.result).toBe("PENDING");
   });
 
-  it("registra decisiones de la misma jornada y no cambia el cierre por una decisión del día siguiente",()=>{
+  it("muestra el estado actual en la fecha original, aunque la decisión sea posterior",()=>{
     const authorized=request({status:"approved",decisionUtc:"2026-09-22T20:00:00Z"});
     const late=request({status:"approved",decisionUtc:"2026-09-23T14:00:00Z"});
     const rejected=request({status:"rejected",decisionUtc:"2026-09-22T21:00:00Z"});
     expect(warehouseRequestResultForOperationalDate(authorized,"2026-09-22")?.result).toBe("AUTHORIZED");
     expect(warehouseRequestResultForOperationalDate(rejected,"2026-09-22")?.result).toBe("REJECTED");
-    expect(warehouseRequestResultForOperationalDate(late,"2026-09-22")?.result).toBe("PENDING");
+    expect(warehouseRequestResultForOperationalDate(late,"2026-09-22")).toEqual({result:"AUTHORIZED",decisionAt:Date.parse(late.decisionUtc!)});
+    expect(warehouseRequestResultForOperationalDate(request({status:"received"}),"2026-09-22")).toEqual({result:"RECEIVED",decisionAt:null});
   });
 });

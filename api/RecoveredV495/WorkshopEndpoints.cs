@@ -160,7 +160,10 @@ internal static class WorkshopEndpoints
 			switch (body.Action)
 			{
 			case "RECEIVE":
+			case "START_REVIEW":
+			case "MARK_CONDITION":
 			case "DELIVER":
+			case "DELIVER_AS_IS":
 			case "REPLACE":
 			case "PART":
 			case "WORK":

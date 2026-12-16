@@ -1,0 +1,137 @@
+@media screen {
+  .office-shell.sidebar-layout .site-header .topbar-view-context {
+    grid-template-columns: max-content !important;
+  }
+
+  /* The page already announces the section through its main heading. */
+  .office-shell.sidebar-layout .site-header .topbar-view-context > span:not(.mobile-header-brand) {
+    display: none !important;
+  }
+
+  .office-shell.sidebar-layout .workspace :is(
+    .incident-landing-title, .ops-heading, .storage-heading, .users-access-heading,
+    .ar-hero, .mc-page-heading, .ticket-hero, .operations-hero, .atlas-page-heading,
+    .agency-locations > header, .executive-reports > header, .workshop-workspace > header,
+    .warehouse-live-queue-page > header, .department-operational-audit > header
+  ) {
+    box-sizing: border-box;
+    width: 100%;
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    justify-items: center;
+    gap: 10px;
+    padding: 18px clamp(12px, 4vw, 24px) !important;
+    border: 1px solid #2d5266;
+    border-radius: 17px;
+    background: radial-gradient(ellipse at top, #16384b, #0a1d2e 72%) !important;
+    text-align: center;
+  }
+
+  .office-shell.sidebar-layout .workspace :is(
+    .incident-landing-title, .ops-heading, .storage-heading, .users-access-heading,
+    .ar-hero, .mc-page-heading, .ticket-hero, .operations-hero, .atlas-page-heading,
+    .agency-locations > header, .executive-reports > header, .workshop-workspace > header,
+    .warehouse-live-queue-page > header, .department-operational-audit > header
+  ) :is(h1, h2) {
+    width: 100%;
+    margin: 0 !important;
+    color: #f0f8ff;
+    font-size: clamp(24px, 6.5vw, 36px) !important;
+    line-height: 1.13 !important;
+    letter-spacing: -.025em;
+    text-align: center !important;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  .office-shell.sidebar-layout .workspace :is(
+    .incident-landing-title, .ops-heading, .storage-heading, .users-access-heading,
+    .ar-hero, .mc-page-heading, .ticket-hero, .operations-hero, .atlas-page-heading,
+    .agency-locations > header, .executive-reports > header, .workshop-workspace > header,
+    .warehouse-live-queue-page > header, .department-operational-audit > header
+  ) > div {
+    max-width: min(42rem, 100%);
+    min-width: 0;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .office-shell.sidebar-layout .workspace :is(.incident-landing-title > span, .ops-heading .ops-eyebrow,
+    .agency-locations > header > div > span, .operations-hero .operations-live) {
+    justify-content: center;
+  }
+
+  .office-shell.sidebar-layout .workspace .incident-landing-title > :is(.landing-config-button, .report-back-button) {
+    position: static !important;
+    width: auto !important;
+    max-width: 100%;
+    min-height: 44px;
+    justify-self: center;
+    margin: 0 !important;
+  }
+
+  .office-shell.sidebar-layout .workspace :is(.ops-heading, .storage-heading, .executive-reports > header,
+    .agency-locations > header, .warehouse-live-queue-page > header) > button {
+    width: auto;
+    max-width: 100%;
+    min-height: 44px;
+  }
+
+  .office-shell.sidebar-layout .workspace .incident-landing-title h1::after {
+    content: "";
+    display: block;
+    width: 28px;
+    height: 3px;
+    margin: 9px auto 0;
+    border-radius: 3px;
+    background: #74dcd9;
+  }
+}
+
+@media (min-width: 901px) {
+  .office-shell.sidebar-layout .site-header .topbar-view-context > .mobile-header-brand {
+    display: inline-flex !important;
+    width: max-content;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border: 1px solid #254759;
+    border-radius: 11px;
+    background: #091c2a;
+  }
+
+  .office-shell.sidebar-layout .site-header .mobile-header-brand img {
+    width: 52px;
+    height: 22px;
+    object-fit: contain;
+  }
+
+  .office-shell.sidebar-layout .site-header .mobile-header-brand strong {
+    max-width: none;
+    color: #e2f2f7;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .office-shell.sidebar-layout .workspace :is(
+    .incident-landing-title, .ops-heading, .storage-heading, .users-access-heading,
+    .ar-hero, .mc-page-heading, .ticket-hero, .operations-hero, .atlas-page-heading,
+    .agency-locations > header, .executive-reports > header, .workshop-workspace > header,
+    .warehouse-live-queue-page > header, .department-operational-audit > header
+  ) :is(h1, h2) {
+    font-size: clamp(30px, 3vw, 42px) !important;
+  }
+}
+
+@media (min-width: 410px) and (max-width: 480px) {
+  .office-shell.sidebar-layout .site-header .site-header-inner {
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    grid-template-rows: minmax(52px, auto) !important;
+    min-height: 52px !important;
+  }
+
+  .office-shell.sidebar-layout .site-header .header-account {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}

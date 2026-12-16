@@ -23,6 +23,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="OperationalErrorAudit.cs" />
+    <Compile Include="OperationalActionAudit.cs" />
     <Compile Include="OperationalUserActivity.cs" />
     <Compile Include="ExecutiveReport.cs" />
     <Compile Include="HomeDashboardSummary.cs" />

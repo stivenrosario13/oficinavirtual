@@ -14,11 +14,11 @@ var owner=Model("DocumentActor",new{id="owner",role="Technology",team="TECHNICAL
 var admin=Model("DocumentActor",new{id="admin",role="Administrator",team="",name="Admin QA",login="admin@example.invalid"});
 var stranger=Model("DocumentActor",new{id="other",role="Technology",team="TECHNICAL_FAILURE",name="Other QA",login="other@example.invalid"});
 var restricted=Model("DocumentActor",new{id="sandra",role="Administrative",team="",name="Sandra QA",login="sandra.ramirez@grupotejeda.local"});
-object Document(string status="pending",bool delivered=false,string target="Original",int revision=0)=>Model("InstitutionalFile",new{
+object Document(string status="pending",bool delivered=false,string target="Original",int revision=0,string formType="GENERAL",string assetType="OTRO")=>Model("InstitutionalFile",new{
     area="communications",channel="requirements",department="Tecnología",recipientDepartment="Administración",ownerUserName="owner",ownerLogin="owner@example.invalid",ownerDisplayName="QA",
     title="Formulario QA",description="Descripción QA",originalFileName="SOL-ADM-QA.pdf",contentType="application/pdf",status,administrativeRevision=revision,
     receivedUtc=status=="received"?DateTime.UtcNow:(DateTime?)null,receiptCode=status=="received"?"REC-QA":null,verificationToken=status=="received"?"token":null,
-    administrativeRequest=new{number="SOL-ADM-QA-EDIT",assetType="OTRO",targetType="AGENCIA",targetName=target,reason="Prueba de formulario",formType="GENERAL",formData=new{targetName=target,reason="Prueba de formulario"}},
+    administrativeRequest=new{number="SOL-ADM-QA-EDIT",assetType,targetType="AGENCIA",targetName=target,reason="Prueba de formulario",formType,formData=new{targetName=target,reason="Prueba de formulario"}},
     administrativeDelivery=delivered?new{number="DEL-QA",deliveredBy="QA",deliveredLogin="qa",receivedBy="QA",at=DateTime.UtcNow}:null
 });
 bool CanEdit(object document,object actor)=>(bool)assembly.GetType("AdministrativeFormEditing")!.GetMethod("CanEdit")!.Invoke(null,[document,actor])!;
@@ -27,7 +27,12 @@ foreach(var state in new[]{"approved","cancelled","draft"})Check(!CanEdit(Docume
 Check(!CanEdit(Document(delivered:true),admin),"Delivered forms protected even for administrator");
 Check(!CanEdit(Document(),stranger),"Other department user cannot edit someone else's request");
 Check(!CanEdit(Document(),restricted),"Assigned form restrictions are enforced");
-Check(CanEdit(Document(),admin),"Administrator can review assigned administrative requests");
+bool CanRead(object document,object actor)=>(bool)document.GetType().GetMethod("Accessible")!.Invoke(document,[actor])!;
+Check(!CanRead(Document(),admin),"Global administrator cannot read an unrelated private form");
+var assignedAdmin=Model("DocumentActor",new{id="assigned",role="Administrator",team="",name="Assigned QA",login="assigned@example.invalid",assignedDepartment="Administración"});
+Check(CanEdit(Document(),assignedAdmin),"Administrator assigned to the recipient department can process the request");
+Check(CanRead(Document(formType:"FLEET",assetType:"FLOTA"),stranger)&&CanRead(Document(formType:"MODEM",assetType:"MODEM"),restricted),"Flota and Módem are available for common consultation");
+Check(!CanEdit(Document(formType:"FLEET",assetType:"FLOTA"),stranger)&&!CanRead(Document(formType:"DEVICE",assetType:"MODEM"),stranger)&&!CanRead(Document(status:"draft",formType:"MODEM"),stranger),"Common consultation does not allow editing, other types or drafts");
 
 var name="Codex_AdminForms_QA_"+Guid.NewGuid().ToString("N");
 if(!System.Text.RegularExpressions.Regex.IsMatch(name,"^Codex_AdminForms_QA_[a-f0-9]{32}$"))throw new Exception("Invalid temporary database name");
@@ -87,6 +92,29 @@ try{
     var warehouseId=await Insert(WarehouseDocument());
     Check(await WarehouseEdit(warehouseId,bryan) is not null,"Bryan cannot edit warehouse requests");
     Check(await WarehouseEdit(warehouseId,admin) is not null,"Administrator does not bypass named editor restriction");
+    var principal=Model("DocumentActor",new{id="principal",role="Administrator",team="",name="Principal QA",login="admin@local.com"});
+    Check(await WarehouseEdit(warehouseId,principal) is not null,"Principal administrator cannot edit someone else's request");
+    var ownWarehouseId=await Insert(WarehouseDocument(owner:"principal",ownerName:"Principal QA",ownerLogin:"admin@local.com"),"principal");
+    Check(await WarehouseEdit(ownWarehouseId,principal,quantity:1) is null,"Principal administrator edits their own request");
+    var ownWarehouseSaved=await Read(ownWarehouseId);
+    Check(ownWarehouseSaved.GetProperty("status").GetString()=="pending"&&ownWarehouseSaved.GetProperty("warehouseRequest").GetProperty("lines")[0].GetProperty("quantity").GetInt32()==1,"Principal edit saves the quantity and returns to pending");
+    async Task<JsonElement> Filtered(object actor,bool administrative,bool warehouse,string department){
+      var task=(Task)type.GetMethod("InstitutionalListFiltered")!.Invoke(db,[actor,"communications","all",CancellationToken.None,false,administrative,warehouse,true,department,true])!;
+      await task;
+      return JsonSerializer.SerializeToElement(task.GetType().GetProperty("Result")!.GetValue(task),options);
+    }
+    var warehouseSummary=await Filtered(principal,false,true,"Tecnología");
+    var ownSummary=warehouseSummary.EnumerateArray().Single(row=>row.GetProperty("id").GetInt64()==ownWarehouseId);
+    Check(ownSummary.GetProperty("canEditWarehouseRequest").GetBoolean()&&ownSummary.GetProperty("history").GetArrayLength()==0&&ownWarehouseSaved.GetProperty("history").GetArrayLength()>0,"Warehouse summary preserves edit access and leaves audit history on the full record");
+    Check((await Filtered(principal,false,true,"Caja")).GetArrayLength()==0,"Warehouse summary filters by department");
+    await Exec(c,"CREATE TABLE dbo.application_one_time_actions(action_key varchar(100) PRIMARY KEY); INSERT dbo.application_one_time_actions VALUES('SANDRA_FUEL_EXCEL_20261020');");
+    var administrativeSummary=await Filtered(assignedAdmin,true,false,"");
+    Check(administrativeSummary.GetArrayLength()>0&&administrativeSummary.EnumerateArray().All(row=>row.GetProperty("administrativeRequest").ValueKind==JsonValueKind.Object),"Administrative summary excludes unrelated documents");
+    var commonId=await Insert(Document(formType:"MODEM",assetType:"MODEM"),"owner");
+    var unrelatedSummary=await Filtered(stranger,true,false,"");
+    Check(unrelatedSummary.EnumerateArray().Any(row=>row.GetProperty("id").GetInt64()==commonId)&&unrelatedSummary.EnumerateArray().All(row=>row.GetProperty("administrativeRequest").GetProperty("formType").GetString()=="MODEM"),"Unrelated department lists common forms only");
+    var ownDeliveredId=await Insert(WarehouseDocument(delivered:true,owner:"principal",ownerName:"Principal QA",ownerLogin:"admin@local.com"),"principal");
+    Check(await WarehouseEdit(ownDeliveredId,principal) is not null,"Principal cannot edit a delivered request");
     Check(await WarehouseEdit(warehouseId,diorly,product:"P0") is not null,"Out of stock article rejected");
     Check(await WarehouseEdit(warehouseId,diorly,quantity:11) is not null,"Overstock quantity rejected");
     Check(await WarehouseEdit(warehouseId,diorly) is null,"Diorly edits using available inventory");

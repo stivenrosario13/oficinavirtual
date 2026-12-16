@@ -1,0 +1,39 @@
+.atlas-admin .atlas-admin-hero,
+.portal-home-dashboard .portal-control-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.atlas-admin .atlas-admin-hero p {
+  margin-inline: auto;
+}
+
+.portal-home-dashboard .portal-control-header {
+  min-height: 116px;
+  padding: clamp(16px, 2.5vw, 28px);
+  border: 1px solid #29566c;
+  border-radius: 20px;
+  background: radial-gradient(ellipse at 50% 0%, #14364a, #0b2031 74%);
+}
+
+@media (min-width: 1100px) {
+  .atlas-admin .atlas-admin-hero,
+  .portal-home-dashboard .portal-control-header {
+    grid-template-columns: 12rem minmax(0, 1fr) 12rem;
+  }
+
+  .atlas-admin .atlas-admin-hero > div:first-child,
+  .portal-control-header > h1 {
+    grid-column: 2;
+  }
+
+  .atlas-admin .atlas-admin-hero > .admin-hero-actions,
+  .portal-control-header > .portal-home-refresh {
+    grid-column: 3;
+    justify-self: end;
+  }
+}

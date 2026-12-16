@@ -1,0 +1,94 @@
+.atlas-admin .evidence-atlas-map iframe {
+  display: block;
+  width: 100%;
+  height: clamp(335px, 43vh, 515px) !important;
+  border: 0;
+  filter: none !important;
+}
+
+.evidence-atlas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 9px 13px;
+  border-bottom: 1px solid #31516a;
+  background: #0b2437;
+}
+
+.evidence-atlas-toolbar [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.evidence-atlas-center { margin-inline-start: auto; }
+
+.evidence-atlas-toolbar button,
+.atlas-admin .evidence-atlas-caption > a {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid #426b82;
+  border-radius: 7px;
+  background: #16374b;
+  color: #e2f5ff;
+  font-size: .81rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.evidence-atlas-toolbar button[aria-pressed="true"] {
+  border-color: #82dcee;
+  background: #8bdced;
+  color: #092633;
+}
+
+.evidence-atlas-toolbar button:focus-visible,
+.evidence-atlas-caption > a:focus-visible {
+  outline: 2px solid #99eaff;
+  outline-offset: 2px;
+}
+
+.atlas-admin .evidence-atlas-caption { flex-wrap: wrap; }
+.atlas-admin .evidence-atlas-caption > a { margin-inline-start: auto; }
+.atlas-admin .evidence-atlas-caption > div { min-width: 0; overflow-wrap: anywhere; }
+
+.evidence-atlas-expanded {
+  width: min(calc(100% - 24px), 3840px);
+  max-width: none;
+  height: calc(100dvh - 24px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #426b82;
+  border-radius: 12px;
+  background: #0b2437;
+  color: #e2f5ff;
+}
+.evidence-atlas-expanded[open] { display: grid; grid-template-rows: auto minmax(0,1fr); }
+.evidence-atlas-expanded::backdrop { background: #06121de6; }
+.evidence-atlas-expanded header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.evidence-atlas-expanded header strong { overflow-wrap: anywhere; }
+.evidence-atlas-expanded header button {
+  flex: none;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid #82dcee;
+  border-radius: 7px;
+  background: #16374b;
+  color: inherit;
+}
+.atlas-admin .evidence-atlas-map .evidence-atlas-expanded iframe { height: 100% !important; }
+
+@media (max-width: 620px) {
+  .atlas-admin .evidence-atlas-map iframe { height: 320px !important; }
+  .atlas-admin .evidence-atlas-caption > a { margin-inline-start: 28px; }
+}

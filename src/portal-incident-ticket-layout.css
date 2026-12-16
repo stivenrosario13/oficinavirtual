@@ -1,0 +1,52 @@
+.incident-report-form .admin-repeat {
+  min-width: 0;
+  container: incident-tickets / inline-size;
+}
+
+.incident-report-form .admin-repeat > .admin-repeat-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, .8fr) minmax(9rem, 1fr) minmax(14rem, 1.35fr) 44px;
+  gap: 10px;
+  align-items: end;
+}
+
+.incident-report-form .admin-repeat > .admin-repeat-row > label {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.incident-report-form .admin-repeat > .admin-repeat-row > label > input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+}
+
+@container incident-tickets (max-width: 610px) {
+  .incident-report-form .admin-repeat > .admin-repeat-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 44px;
+  }
+
+  .incident-report-form .admin-repeat > .admin-repeat-row > label:nth-of-type(3) {
+    grid-column: 1 / 3;
+  }
+
+  .incident-report-form .admin-repeat > .admin-repeat-row > button {
+    grid-column: 3;
+    width: 44px;
+  }
+}
+
+@container incident-tickets (max-width: 380px) {
+  .incident-report-form .admin-repeat > .admin-repeat-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .incident-report-form .admin-repeat > .admin-repeat-row > :is(label:nth-of-type(3), button) {
+    grid-column: 1;
+  }
+
+  .incident-report-form .admin-repeat > .admin-repeat-row > button {
+    justify-self: end;
+  }
+}
